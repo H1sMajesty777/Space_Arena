@@ -18,11 +18,7 @@ export function Prices() {
       <h2 className="rv">
         Тарифы <span className="gr">клуба</span>
       </h2>
-      <div
-        className={`tabs rv${mode === 'weekend' ? ' r' : ''}`}
-        role="group"
-        aria-label="Дни тарифа"
-      >
+      <div className="tabs rv" data-mode={mode} role="group" aria-label="Дни тарифа">
         <i aria-hidden="true" />
         {Object.entries({ weekday: 'Будни', weekend: 'Выходные' }).map(([key, label]) => (
           <button
