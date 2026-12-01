@@ -1,11 +1,15 @@
 param(
     [switch]$InstallAutostart,
-    [switch]$Configure
+    [switch]$Configure,
+    [switch]$UserEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
 $runtimeRoot = Join-Path $env:LOCALAPPDATA 'SpaceArena\python314'
 $environment = Join-Path $PSScriptRoot '.venv'
+if ($UserEnvironment) {
+    $environment = Join-Path $env:LOCALAPPDATA 'SpaceArena\banner-venv'
+}
 $environmentPython = Join-Path $environment 'Scripts\python.exe'
 $requirements = Join-Path $PSScriptRoot 'requirements.txt'
 
@@ -90,15 +94,21 @@ try {
         }
     }
 
-    & $environmentPython -m pip install --disable-pip-version-check -r $requirements
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Could not install the Space Arena dependencies.'
+    $stamp = Join-Path $environment 'spacearena-requirements.sha256'
+    $hash = (Get-FileHash -LiteralPath $requirements).Hash
+    if (-not $UserEnvironment -or -not [IO.File]::Exists($stamp) -or [IO.File]::ReadAllText($stamp) -ne $hash) {
+        & $environmentPython -m pip install --disable-pip-version-check -r $requirements
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Could not install the Space Arena dependencies.'
+        }
+        if ($UserEnvironment) { [IO.File]::WriteAllText($stamp, $hash) }
     }
     if ($InstallAutostart) {
         & (Join-Path $PSScriptRoot 'Autostart.ps1')
     }
     $hostScript = Join-Path $PSScriptRoot 'WatchdogHost.ps1'
     $arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $hostScript + '" -Enable'
+    if ($UserEnvironment) { $arguments += ' -UserEnvironment' }
     if ($Configure) {
         $arguments += ' -Configure'
     }

@@ -1,7 +1,8 @@
 param(
     [switch]$Enable,
     [switch]$Stop,
-    [switch]$Configure
+    [switch]$Configure,
+    [switch]$UserEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +32,9 @@ try {
     }
 
     $python = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
+    if ($UserEnvironment) {
+        $python = Join-Path $stateDirectory 'banner-venv\Scripts\pythonw.exe'
+    }
     $watchdog = Join-Path $PSScriptRoot 'watchdog.py'
     $arguments = '"' + $watchdog + '"'
     if ($Configure) {
