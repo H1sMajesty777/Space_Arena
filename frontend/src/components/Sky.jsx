@@ -4,7 +4,7 @@ import { isWinterTheme } from '../theme';
 
 const COMPACT_SKY = '(max-width: 820px), (hover: none)';
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
-const COMPACT_FRAME_MS = 50;
+const FRAME_INTERVAL = 1000 / 30;
 const MAX_COMPACT_STARS = 56;
 
 export function Sky({ className = 'space-sky club-sky', cursorGlow = false }) {
@@ -24,18 +24,19 @@ export function Sky({ className = 'space-sky club-sky', cursorGlow = false }) {
     let stars = [];
     let comet = null;
     let frame = null;
-    let timer = null;
+    let lastPaint = 0;
+    let glowPosition = null;
     let mouseX = 0;
     let mouseY = 0;
 
-    function drawComet() {
-      if (!comet && Math.random() < 0.004) {
+    function drawComet(step) {
+      if (!comet && Math.random() < 0.004 * step) {
         comet = { x: Math.random() * width, y: Math.random() * height * 0.5, life: 0 };
       }
       if (!comet) return;
-      comet.x += 14;
-      comet.y += 6;
-      comet.life++;
+      comet.x += 14 * step;
+      comet.y += 6 * step;
+      comet.life += step;
       const { x, y } = comet;
       const trail = context.createLinearGradient(x - 120, y - 52, x, y);
       trail.addColorStop(0, 'transparent');
@@ -50,47 +51,46 @@ export function Sky({ className = 'space-sky club-sky', cursorGlow = false }) {
       if (comet.life > 70) comet = null;
     }
 
-    function paint(time) {
-      const still = reduced.matches;
-      const full = !compact.matches && !still;
+    function paint(time, step = 1) {
+      const full = !compact.matches && !reduced.matches;
       const scroll = full ? window.scrollY : 0;
       context.clearRect(0, 0, width, height);
       for (const star of stars) {
         const y = (((star.y * height - scroll * star.depth * 0.25) % height) + height) % height;
         const x = star.x * width - (full ? mouseX * star.depth * 40 : 0);
-        context.globalAlpha = still
-          ? 0.7
-          : 0.35 + 0.65 * Math.abs(Math.sin(time / 900 + star.phase));
+        context.globalAlpha = full
+          ? 0.35 + 0.65 * Math.abs(Math.sin(time / 900 + star.phase))
+          : 0.7;
         context.fillStyle = star.depth > 0.75 ? '#c9a7ff' : '#fff';
         const size = star.depth * 2.2;
         context.fillRect(x, y + (full ? mouseY * star.depth * 18 : 0), size, size);
       }
-      if (full && !isWinterTheme) drawComet();
+      if (full && !isWinterTheme) drawComet(step);
+      if (glowPosition) {
+        glow.style.transform = `translate(${glowPosition.x}px, ${glowPosition.y}px)`;
+        glow.hidden = false;
+        glowPosition = null;
+      }
     }
 
     function schedule() {
-      if (reduced.matches || document.hidden) return;
-      if (compact.matches) {
-        timer = setTimeout(() => {
-          timer = null;
-          frame = requestAnimationFrame(draw);
-        }, COMPACT_FRAME_MS);
-      } else {
-        frame = requestAnimationFrame(draw);
-      }
+      if (document.hidden || compact.matches || reduced.matches) return;
+      frame = requestAnimationFrame(draw);
     }
 
     function draw(time) {
       frame = null;
-      paint(time);
+      const elapsed = time - lastPaint;
+      if (elapsed >= FRAME_INTERVAL - 1) {
+        lastPaint = time;
+        paint(time, Math.min(elapsed, 100) / (1000 / 60));
+      }
       schedule();
     }
 
     function stop() {
       if (frame !== null) cancelAnimationFrame(frame);
-      if (timer !== null) clearTimeout(timer);
       frame = null;
-      timer = null;
     }
 
     function resize() {
@@ -108,7 +108,10 @@ export function Sky({ className = 'space-sky club-sky', cursorGlow = false }) {
           phase: Math.random() * 6,
         });
       }
-      if (!document.hidden) paint(performance.now());
+      if (!document.hidden) {
+        lastPaint = performance.now();
+        paint(lastPaint, 0);
+      }
     }
 
     function sync() {
@@ -124,13 +127,11 @@ export function Sky({ className = 'space-sky club-sky', cursorGlow = false }) {
       if (compact.matches || reduced.matches || event.pointerType !== 'mouse') return;
       mouseX = event.clientX / width - 0.5;
       mouseY = event.clientY / height - 0.5;
-      if (glow) {
-        glow.style.transform = `translate(${event.clientX}px, ${event.clientY}px)`;
-        glow.hidden = false;
-      }
+      if (glow) glowPosition = { x: event.clientX, y: event.clientY };
     }
 
     function hideGlow() {
+      glowPosition = null;
       if (glow) glow.hidden = true;
     }
 

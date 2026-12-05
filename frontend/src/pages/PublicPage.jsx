@@ -80,10 +80,13 @@ function Footer({ booking }) {
 export function PublicPage() {
   const hash = useSyncExternalStore(subscribeToHash, readHash);
   const showMenu = hash === '#menu';
+  const [visited, setVisited] = useState({ home: !showMenu, menu: showMenu });
+  const view = showMenu ? 'menu' : 'home';
+  if (!visited[view]) setVisited({ ...visited, [view]: true });
   const root = useRef(null);
   const header = useRef(null);
   const [bookingNotice, setBookingNotice] = useState(0);
-  usePublicMotion(root);
+  usePublicMotion(root, view);
 
   useLayoutEffect(() => {
     const element = header.current;
@@ -151,8 +154,8 @@ export function PublicPage() {
         </div>
       </header>
 
-      <Home hidden={showMenu} booking={booking} phone={phone} telegram={telegram} />
-      <PublicMenu hidden={!showMenu} header={header} />
+      {visited.home && <Home hidden={showMenu} booking={booking} phone={phone} telegram={telegram} />}
+      {visited.menu && <PublicMenu hidden={!showMenu} header={header} />}
       <Footer booking={booking} />
 
       {bookingNotice > 0 && (

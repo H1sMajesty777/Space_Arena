@@ -27,6 +27,7 @@ const { output } = await build({
   build: {
     write: false,
     cssCodeSplit: false,
+    assetsInlineLimit: (path) => (path.endsWith('.woff2') ? true : undefined),
     rollupOptions: {
       input: `${root}/src/public.jsx`,
       output: { format: 'iife', inlineDynamicImports: true },
@@ -39,10 +40,18 @@ const styles = output.find((file) => file.fileName.endsWith('.css')).source;
 const template = await readFile(new URL('./index.html', import.meta.url), 'utf8');
 const favicon = await inlineImage('/assets/sym.png');
 const themeScript = await readThemeScript();
+const fontLicenses = await Promise.all(
+  ['manrope', 'unbounded'].map((font) =>
+    readFile(new URL(`./public/fonts/${font}-OFL.txt`, import.meta.url), 'utf8'),
+  ),
+);
 const standalone = template
   .replace('/assets/sym.png', favicon)
   .replace(`<script src="${themeScriptPath}"></script>`, () => `<script>${themeScript}</script>`)
-  .replace('</head>', () => `<style>${styles}</style>\n  </head>`)
+  .replace(
+    '</head>',
+    () => `<!--\n${fontLicenses.join('\n')}-->\n    <style>${styles}</style>\n  </head>`,
+  )
   .replace(
     /<script type="module" src="\/src\/public\.jsx"><\/script>/,
     () => `<script>${script.replace(/<\/script/gi, '<\\/script')}</script>`,

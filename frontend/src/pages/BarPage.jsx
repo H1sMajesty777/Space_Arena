@@ -159,15 +159,19 @@ export function BarPage() {
 /* ---------- 2. Рабочий экран бармена ---------- */
 function Dashboard({ api, logout }) {
   const [view, setView] = useState('orders');
+  const [menuOpened, setMenuOpened] = useState(false);
+  const [tablesOpened, setTablesOpened] = useState(false);
   const [ordersFilter, setOrdersFilter] = useState('active');
   const [orders, setOrders] = useState([]);
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(null);
+  const [catalogLoadFailed, setCatalogLoadFailed] = useState(false);
   const [floor, setFloor] = useState(null);
   const [editor, setEditor] = useState(undefined);
   const [error, setError] = useState('');
   const [ordersError, setOrdersError] = useState('');
   const [updated, setUpdated] = useState('');
   const refreshAttempt = useRef(0);
+  const catalogRevision = useRef(0);
   const ordersAttempt = useRef(0);
   const knownOrders = useRef(null);
   const { notify, toggleSound, soundState } = useOrderSound();
@@ -196,21 +200,40 @@ function Dashboard({ api, logout }) {
 
   const refreshCatalog = useCallback(async () => {
     const attempt = ++refreshAttempt.current;
+    const revision = catalogRevision.current;
     try {
       const [currentItems, currentFloor] = await Promise.all([
         api('/api/admin/menu'),
         view === 'floor' ? api('/api/admin/floor') : null,
       ]);
       if (attempt !== refreshAttempt.current) return;
-      setItems(currentItems);
+      if (revision === catalogRevision.current) setItems(currentItems);
+      setCatalogLoadFailed(false);
       if (currentFloor) setFloor(currentFloor);
       setError('');
     } catch (issue) {
-      if (attempt === refreshAttempt.current) setError(issue.message);
+      if (attempt !== refreshAttempt.current) return;
+      setCatalogLoadFailed(true);
+      setError(issue.message);
     }
   }, [api, view]);
   usePolling(refreshCatalog, BAR_REFRESH_MS);
   const refresh = () => Promise.all([refreshOrders(), refreshCatalog()]);
+
+  function applyCatalogChange(id, savedItem) {
+    if (items === null) {
+      refreshCatalog();
+      return;
+    }
+
+    // Уже запущенное обновление может вернуть список до изменения.
+    catalogRevision.current += 1;
+    setItems((current) => {
+      const next = current.filter((item) => item.id !== id);
+      if (savedItem) next.push(savedItem);
+      return next.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    });
+  }
 
   return (
     <>
@@ -226,47 +249,49 @@ function Dashboard({ api, logout }) {
           </button>
         </div>
       </header>
-      <main className="w admin-main">
-        <div className="admin-heading">
-          <div>
-            <p className="eb">SPACE ARENA · КОМАНДА</p>
-            <h1>
-              Бар <span className="gr">и кухня</span>
-            </h1>
+      <main className={view === 'tables' ? 'w admin-main admin-main--tables' : 'w admin-main'}>
+        <div hidden={view === 'tables'}>
+          <div className="admin-heading">
+            <div>
+              <p className="eb">SPACE ARENA · КОМАНДА</p>
+              <h1>
+                Бар <span className="gr">и кухня</span>
+              </h1>
+            </div>
+            <div className="admin-heading-actions">
+              <button
+                type="button"
+                className="quiet-button bar-sound"
+                data-sound={soundState}
+                onClick={toggleSound}
+                aria-label={soundState === 'on' ? 'Выключить звук' : 'Включить звук'}
+              >
+                {soundState === 'on' ? 'Звук включён' : 'Включить звук'}
+              </button>
+              <button type="button" className="quiet-button" onClick={refresh}>
+                Обновить ↻<small>{updated && `Обновлено ${updated}`}</small>
+              </button>
+            </div>
           </div>
-          <div className="admin-heading-actions">
-            <button
-              type="button"
-              className="quiet-button bar-sound"
-              data-sound={soundState}
-              onClick={toggleSound}
-              aria-label={soundState === 'on' ? 'Выключить звук' : 'Включить звук'}
-            >
-              {soundState === 'on' ? 'Звук включён' : 'Включить звук'}
-            </button>
-            <button type="button" className="quiet-button" onClick={refresh}>
-              Обновить ↻<small>{updated && `Обновлено ${updated}`}</small>
-            </button>
-          </div>
-        </div>
-        <div className="admin-metrics">
-          <div className="ticket-new">
-            <small>Новые</small>
-            <b>{newCount}</b>
-          </div>
-          <div className="ticket-preparing">
-            <small>Готовятся</small>
-            <b>
-              {orders.filter((order) => ['accepted', 'preparing'].includes(order.status)).length}
-            </b>
-          </div>
-          <div className="ticket-ready">
-            <small>Готовы</small>
-            <b>{orders.filter((order) => order.status === 'ready').length}</b>
-          </div>
-          <div>
-            <small>В стоп-листе</small>
-            <b>{items.filter((item) => !item.is_available).length}</b>
+          <div className="admin-metrics" hidden={view === 'menu'}>
+            <div className="ticket-new">
+              <small>Новые</small>
+              <b>{newCount}</b>
+            </div>
+            <div className="ticket-preparing">
+              <small>Готовятся</small>
+              <b>
+                {orders.filter((order) => ['accepted', 'preparing'].includes(order.status)).length}
+              </b>
+            </div>
+            <div className="ticket-ready">
+              <small>Готовы</small>
+              <b>{orders.filter((order) => order.status === 'ready').length}</b>
+            </div>
+            <div>
+              <small>В стоп-листе</small>
+              <b>{items?.filter((item) => !item.is_available).length ?? '—'}</b>
+            </div>
           </div>
         </div>
         <nav className="admin-tabs" aria-label="Разделы панели">
@@ -283,6 +308,8 @@ function Dashboard({ api, logout }) {
               aria-pressed={view === value}
               onClick={() => {
                 if (value === 'orders' && view !== 'orders') setOrdersFilter('active');
+                if (value === 'menu') setMenuOpened(true);
+                if (value === 'tables') setTablesOpened(true);
                 setView(value);
               }}
             >
@@ -320,36 +347,34 @@ function Dashboard({ api, logout }) {
           />
         )}
         {view === 'floor' && <ClubMap tables={floor} api={api} onChanged={refresh} />}
-        {view === 'menu' && (
-          <>
-            <div className="section-actions">
-              <h2>
-                Все позиции <small>{items.length}</small>
-              </h2>
-              <button className="btn s" onClick={() => setEditor(null)}>
-                + Добавить позицию
-              </button>
-            </div>
+        {menuOpened && (
+          <div hidden={view !== 'menu'}>
             <Catalog
               items={items}
+              loadFailed={catalogLoadFailed}
               api={api}
+              onAdd={() => setEditor(null)}
               onEdit={setEditor}
-              onChanged={refresh}
-              onError={setError}
+              onItemChanged={applyCatalogChange}
+              onReload={refreshCatalog}
             />
-          </>
+          </div>
         )}
-        {view === 'tables' && <TableAccess api={api} />}
+        {tablesOpened && (
+          <div hidden={view !== 'tables'}>
+            <TableAccess api={api} visible={view === 'tables'} />
+          </div>
+        )}
       </main>
       {editor !== undefined && (
         <ItemEditor
           item={editor}
-          categories={[...new Set(items.map((item) => item.category))]}
+          categories={[...new Set((items ?? []).map((item) => item.category))]}
           api={api}
           onClose={() => setEditor(undefined)}
-          onSaved={() => {
+          onSaved={(saved) => {
             setEditor(undefined);
-            refresh();
+            applyCatalogChange(saved.id, saved);
           }}
         />
       )}

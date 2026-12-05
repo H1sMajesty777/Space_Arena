@@ -1,0 +1,163 @@
+"""Fetch versioned, static banner builds from the public GitHub update channel."""
+
+import hashlib
+import io
+import json
+import logging
+import random
+import re
+import shutil
+import stat
+import tempfile
+import time
+import zipfile
+from http.client import HTTPException
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+REPOSITORY = "H1sMajesty777/Space_Arena"
+CHANNEL_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/space-arena-banner-updates/banner-update.json"
+RELEASE_URL = f"https://github.com/{REPOSITORY}/releases/download"
+VERSION = re.compile(r"[0-9]{1,20}-[0-9]{1,6}")
+DOWNLOAD_HOSTS = {
+    "raw.githubusercontent.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+}
+CHECK_INTERVAL = 30 * 60
+MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 40 * 1024 * 1024
+MAX_FILES = 256
+STATIC_SUFFIXES = {
+    ".avif", ".css", ".gif", ".ico", ".jpeg", ".jpg", ".js", ".json", ".mp4", ".png",
+    ".svg", ".txt", ".webm", ".webp", ".woff", ".woff2",
+}
+SAFE_COMPONENT = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*[a-zA-Z0-9_-]|[a-zA-Z0-9_]")
+WINDOWS_DEVICES = {"AUX", "CON", "NUL", "PRN"} | {f"{kind}{n}" for kind in ("COM", "LPT") for n in range(10)}
+
+
+class GitHubRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        if target.scheme != "https" or target.netloc not in DOWNLOAD_HOSTS:
+            raise ValueError("Unexpected GitHub download redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_bytes(opener, url, limit, stop):
+    request = Request(url, headers={"User-Agent": "SpaceArenaBannerUpdater/1"})
+    with opener.open(request, timeout=15) as response:
+        data = bytearray()
+        deadline = time.monotonic() + 120
+        while not stop.is_set() and time.monotonic() < deadline:
+            chunk = response.read1(min(65536, limit + 1 - len(data)))
+            if not chunk:
+                return bytes(data)
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ValueError("Banner update exceeds the download limit")
+    raise TimeoutError("Banner update download stopped or timed out")
+
+
+def read_version(cache, name="active"):
+    try:
+        version = (cache / name).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return None
+    if VERSION.fullmatch(version) and (cache / version / "index.html").is_file():
+        return version
+    return None
+
+
+def write_version(cache, name, version):
+    staged = cache / f"{name}.tmp"
+    staged.write_text(version, encoding="ascii")
+    staged.replace(cache / name)
+
+
+def extract_banner(data, directory):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files = archive.infolist()
+        if len(files) > MAX_FILES or sum(info.file_size for info in files) > MAX_EXTRACTED_BYTES:
+            raise ValueError("Banner archive exceeds extraction limits")
+        names = set()
+        for info in files:
+            name = info.orig_filename.rstrip("/")
+            parts = name.split("/")
+            if any(not SAFE_COMPONENT.fullmatch(part) or part.split(".")[0].upper() in WINDOWS_DEVICES
+                   for part in parts):
+                raise ValueError("Invalid path in banner archive")
+            file_type = stat.S_IFMT(info.external_attr >> 16)
+            if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
+                raise ValueError("Invalid file type in banner archive")
+            if info.is_dir():
+                continue
+            lower_name = name.lower()
+            if lower_name in names or (name != "index.html" and PurePosixPath(name).suffix.lower() not in STATIC_SUFFIXES):
+                raise ValueError("Unexpected or duplicate file in banner archive")
+            names.add(lower_name)
+            target = directory.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, target.open("xb") as file:
+                shutil.copyfileobj(source, file)
+        if "index.html" not in names or not any(name.startswith("assets/") and name.endswith(".js") for name in names):
+            raise ValueError("Incomplete banner archive")
+
+
+def stage_update(cache, opener, stop):
+    manifest = json.loads(fetch_bytes(opener, CHANNEL_URL, 4096, stop))
+    if not isinstance(manifest, dict) or manifest.get("protocol") != 1:
+        return None
+    version = manifest.get("version")
+    digest = manifest.get("sha256")
+    if not isinstance(version, str) or not VERSION.fullmatch(version):
+        raise ValueError("Invalid banner version")
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("Invalid banner checksum")
+    active = read_version(cache)
+    if active and tuple(map(int, active.split("-"))) >= tuple(map(int, version.split("-"))):
+        return None
+    if version == read_version(cache, "rejected"):
+        return None
+
+    destination = cache / version
+    if not (destination / "index.html").is_file():
+        url = f"{RELEASE_URL}/banner-{version}/SpaceArena-Banner.zip"
+        data = fetch_bytes(opener, url, MAX_ARCHIVE_BYTES, stop)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Banner SHA-256 does not match the published build")
+        with tempfile.TemporaryDirectory(prefix="download-", dir=cache) as temp:
+            staged = Path(temp) / "banner"
+            staged.mkdir()
+            extract_banner(data, staged)
+            staged.rename(destination)
+    return version
+
+
+def watch_updates(cache, stop, on_ready):
+    opener = build_opener(GitHubRedirects())
+    stamp = cache / "last-check"
+    offered = None
+    if stop.wait(random.uniform(30, 180)):
+        return
+    while not stop.is_set():
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            if stamp.exists():
+                age = max(0, time.time() - stamp.stat().st_mtime)
+                if stop.wait(max(0, CHECK_INTERVAL - age)):
+                    return
+            stamp.touch()
+            version = stage_update(cache, opener, stop)
+            if version and version != offered and not stop.is_set():
+                keep = {version, offered, read_version(cache)}
+                for directory in cache.iterdir():
+                    if VERSION.fullmatch(directory.name) and directory.is_dir() and directory.name not in keep:
+                        shutil.rmtree(directory, ignore_errors=True)
+                offered = version
+                on_ready(version)
+        except (OSError, ValueError, RuntimeError, HTTPException, zipfile.BadZipFile):
+            if not stop.is_set():
+                logging.warning("Could not check or install the banner update", exc_info=True)
+        if stop.wait(CHECK_INTERVAL):
+            return

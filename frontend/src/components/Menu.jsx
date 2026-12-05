@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { imageSource } from '../api/client';
 import { MAX_QUANTITY_PER_VARIANT, money } from '../config/orders';
 import { hasOptions, unavailableLabel } from '../config/menu';
@@ -130,7 +130,7 @@ function HitPhotos({ hits, onDetails }) {
           onClick={() => onDetails(item)}
           aria-label={`Подробнее: ${item.name} · Хит`}
         >
-          <img src={imageSource(item.image_url)} alt="" loading="lazy" />
+          <img src={imageSource(item.image_url)} alt="" loading="lazy" decoding="async" />
           <span className="order-hit-badge">✦ Хит</span>
           <span className="order-hit-caption">
             {item.name} · {money(item.price)}
@@ -168,29 +168,34 @@ export function Menu({ items, cart, onChange, onDetails, onSave, enabled, busy, 
 
   const [currentCategory, setCurrentCategory] = useState(null);
 
-  const query = search.trim().toLocaleLowerCase('ru');
-  const groups = new Map();
-  for (const item of items) {
-    if (onlyAllDay && !item.all_day) continue;
-    if (onlyAvailable && unavailableLabel(item)) continue;
-    const keywords = `${item.name} ${item.description || ''} ${item.category}`.toLocaleLowerCase(
-      'ru',
-    );
-    if (!keywords.includes(query)) continue;
-    if (!groups.has(item.category)) groups.set(item.category, []);
-    groups.get(item.category).push(item);
-  }
-  const allCategories = [...new Set(items.map((item) => item.category))].sort(
-    (a, b) => categoryRank(a) - categoryRank(b),
+  const query = useDeferredValue(search.trim().toLocaleLowerCase('ru'));
+  const { groups, allCategories, categories, categoryKey, hitKey } = useMemo(
+    () => {
+      const groups = new Map();
+      const names = new Set();
+      for (const item of items) {
+        names.add(item.category);
+        if (onlyAllDay && !item.all_day) continue;
+        if (onlyAvailable && unavailableLabel(item)) continue;
+        if (query) {
+          const keywords = `${item.name} ${item.description || ''} ${item.category}`;
+          if (!keywords.toLocaleLowerCase('ru').includes(query)) continue;
+        }
+        if (!groups.has(item.category)) groups.set(item.category, []);
+        groups.get(item.category).push(item);
+      }
+      const allCategories = [...names].sort((a, b) => categoryRank(a) - categoryRank(b));
+      const categories = allCategories.filter((category) => groups.has(category));
+      const hitKey = [...groups.values()]
+        .flatMap((group) =>
+          group.filter((item) => item.is_hit && item.image_url).map((item) => item.id),
+        )
+        .join(',');
+      return { groups, allCategories, categories, categoryKey: JSON.stringify(categories), hitKey };
+    },
+    [items, onlyAllDay, onlyAvailable, query],
   );
-  const categories = allCategories.filter((category) => groups.has(category));
   const active = categories.includes(currentCategory) ? currentCategory : categories[0];
-  const categoryKey = JSON.stringify(categories);
-  const hitKey = [...groups.values()]
-    .flatMap((group) =>
-      group.filter((item) => item.is_hit && item.image_url).map((item) => item.id),
-    )
-    .join(',');
 
   useEffect(() => {
     const controls = toolbar.current;

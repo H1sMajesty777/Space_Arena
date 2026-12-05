@@ -72,11 +72,11 @@ export function ItemEditor({ item, categories, api, onSaved, onClose }) {
         temperature_options: fields.getAll('temperature_options'),
         image_url: imageUrl,
       };
-      await api(item ? `/api/admin/menu/${item.id}` : '/api/admin/menu', {
+      const saved = await api(item ? `/api/admin/menu/${item.id}` : '/api/admin/menu', {
         method: item ? 'PATCH' : 'POST',
         body,
       });
-      onSaved();
+      onSaved(saved);
     } catch (issue) {
       setError(issue.message);
     } finally {

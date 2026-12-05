@@ -165,7 +165,13 @@ export function Home({ hidden, booking, phone, telegram }) {
               data-tilt=""
               style={{ '--d': `${(index % 3) / 10}s` }}
             >
-              <img src={images[image]} loading="lazy" alt={alt ?? name} draggable={false} />
+              <img
+                src={images[image]}
+                loading="lazy"
+                decoding="async"
+                alt={alt ?? name}
+                draggable={false}
+              />
               {price && <em>от {price} ₽ / час</em>}
               <div>
                 <h3>{name}</h3>
@@ -195,6 +201,7 @@ export function Home({ hidden, booking, phone, telegram }) {
             src={images.shrimp}
             alt=""
             loading="lazy"
+            decoding="async"
             data-p=".1"
             draggable={false}
           />
@@ -203,6 +210,7 @@ export function Home({ hidden, booking, phone, telegram }) {
             src={images.halibut}
             alt=""
             loading="lazy"
+            decoding="async"
             data-p="-.08"
             draggable={false}
           />
@@ -211,6 +219,7 @@ export function Home({ hidden, booking, phone, telegram }) {
             src={images.shawarma}
             alt=""
             loading="lazy"
+            decoding="async"
             data-p=".15"
             draggable={false}
           />

@@ -3,33 +3,88 @@ import { QRCodeSVG } from "qrcode.react";
 
 type GuestLink = { order_url: string | null; expires_at: number; status: string };
 
-const LINK_POLL_INTERVAL_MS = 5000;
+declare global {
+  interface Window {
+    spaceArenaGuestLink?: GuestLink;
+  }
+}
+
+const EMBEDDED = new URLSearchParams(window.location.search).get("embedded") === "1";
+const LINK_EVENT = "space-arena-guest-link";
+const LINK_POLL_INTERVAL_MS = 30_000;
 const QR_QUIET_ZONE_MODULES = 4;
+const INITIAL_LINK: GuestLink = { order_url: null, expires_at: 0, status: "Подключаемся…" };
+const UNAVAILABLE_LINK: GuestLink = { order_url: null, expires_at: 0, status: "Запустите агент на клубном ПК" };
 
 function useGuestLink() {
-  const [link, setLink] = useState<GuestLink>({ order_url: null, expires_at: 0, status: "Подключаемся…" });
+  const [link, setLink] = useState(() => window.spaceArenaGuestLink ?? INITIAL_LINK);
   useEffect(() => {
-    let mounted = true;
+    function update(next: GuestLink) {
+      setLink((previous) =>
+        previous.order_url === next.order_url &&
+        previous.expires_at === next.expires_at &&
+        previous.status === next.status
+          ? previous
+          : next,
+      );
+    }
+
+    if (EMBEDDED) {
+      function syncFromAgent() {
+        if (window.spaceArenaGuestLink) update(window.spaceArenaGuestLink);
+      }
+      window.addEventListener(LINK_EVENT, syncFromAgent);
+      syncFromAgent();
+      return () => window.removeEventListener(LINK_EVENT, syncFromAgent);
+    }
+
+    const pending = new AbortController();
+    let timer: number | undefined;
+    let refreshing = false;
+    let nextPoll = 0;
+
+    function scheduleRefresh() {
+      window.clearTimeout(timer);
+      if (document.hidden || refreshing || pending.signal.aborted) return;
+      timer = window.setTimeout(refresh, Math.max(0, nextPoll - performance.now()));
+    }
+
     async function refresh() {
       if (document.hidden) return;
+      refreshing = true;
       try {
-        const response = await fetch("/api/current", { cache: "no-store" });
+        const response = await fetch("/api/current", { cache: "no-store", signal: pending.signal });
         if (!response.ok) throw new Error("Агент недоступен");
         const next: GuestLink = await response.json();
-        if (mounted) setLink(next);
+        if (!pending.signal.aborted) update(next);
       } catch {
-        if (mounted) setLink({ order_url: null, expires_at: 0, status: "Запустите агент на клубном ПК" });
+        if (!pending.signal.aborted) update(UNAVAILABLE_LINK);
+      } finally {
+        refreshing = false;
+        nextPoll = performance.now() + LINK_POLL_INTERVAL_MS;
+        scheduleRefresh();
       }
     }
-    void refresh();
-    const timer = window.setInterval(refresh, LINK_POLL_INTERVAL_MS);
-    document.addEventListener("visibilitychange", refresh);
+
+    scheduleRefresh();
+    document.addEventListener("visibilitychange", scheduleRefresh);
     return () => {
-      mounted = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
+      pending.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", scheduleRefresh);
     };
   }, []);
+
+  useEffect(() => {
+    if (!link.order_url) return;
+    const timer = window.setTimeout(() => {
+      setLink((previous) =>
+        previous === link ? { ...link, order_url: null, status: "Обновляем QR…" } : previous,
+      );
+    }, Math.max(0, link.expires_at * 1000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [link]);
+
   if (link.order_url && Date.now() >= link.expires_at * 1000) {
     return { ...link, order_url: null, status: "Обновляем QR…" };
   }
@@ -49,14 +104,49 @@ const stars = Array.from({ length: 112 }, (_, index) => ({
   opacity: 0.25 + ((index * 13) % 19) / 30,
 }));
 
-function App() {
+function GuestAccess() {
   const guest = useGuestLink();
 
   function openOrder() {
-    if (!guest.order_url) return;
+    if (!guest.order_url || Date.now() >= guest.expires_at * 1000) return;
     void fetch("/api/open-order", { method: "POST", cache: "no-store" });
   }
 
+  return (
+    <>
+      <div className="guest-access">
+        <div className="guest-qr">
+          {guest.order_url ? (
+            <QRCodeSVG
+              value={guest.order_url}
+              title="QR-код для заказа"
+              size={112}
+              level="M"
+              marginSize={QR_QUIET_ZONE_MODULES}
+            />
+          ) : (
+            <span>QR<br />недоступен</span>
+          )}
+        </div>
+        <div className="guest-access-text">
+          <strong>МЕНЮ И ЗАКАЗ</strong>
+          <span>{guest.order_url ? "Наведите камеру или нажмите на баннер" : guest.status}</span>
+        </div>
+      </div>
+
+      {guest.order_url && (
+        <button
+          className="order-hitbox"
+          type="button"
+          onClick={openOrder}
+          aria-label="Открыть меню и заказать"
+        />
+      )}
+    </>
+  );
+}
+
+function App() {
   return (
     <main className="banner" aria-label="Анимированный баннер SPACE ARENA X GULIANI">
       <div className="scene">
@@ -106,34 +196,7 @@ function App() {
         <div className="frame-corner frame-corner--bl" />
         <div className="frame-corner frame-corner--br" />
 
-        <div className="guest-access">
-          <div className="guest-qr">
-            {guest.order_url ? (
-              <QRCodeSVG
-                value={guest.order_url}
-                title="QR-код для заказа"
-                size={112}
-                level="M"
-                marginSize={QR_QUIET_ZONE_MODULES}
-              />
-            ) : (
-              <span>QR<br />недоступен</span>
-            )}
-          </div>
-          <div className="guest-access-text">
-            <strong>МЕНЮ И ЗАКАЗ</strong>
-            <span>{guest.order_url ? "Наведите камеру или нажмите на баннер" : guest.status}</span>
-          </div>
-        </div>
-
-        {guest.order_url && (
-          <button
-            className="order-hitbox"
-            type="button"
-            onClick={openOrder}
-            aria-label="Открыть меню и заказать"
-          />
-        )}
+        <GuestAccess />
       </div>
     </main>
   );

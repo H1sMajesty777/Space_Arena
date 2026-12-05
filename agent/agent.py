@@ -1,5 +1,6 @@
 """Windows-агент. Секрет зашифрован DPAPI для текущей учётной записи."""
 
+import hashlib
 import ipaddress
 import json
 import logging
@@ -15,7 +16,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tkinter import messagebox, simpledialog
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import pythoncom
@@ -28,11 +29,12 @@ import win32process
 import win32ts
 import winerror
 from win32com.shell import shell
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
+from banner_updates import VERSION as BANNER_VERSION, read_version, watch_updates, write_version
 from watchdog import EXIT_SETUP_REQUIRED
 
 
@@ -51,11 +53,8 @@ OVERLAY_DISCARD_DELAY_SECONDS = 60  # Скрыть баннер и выгруз�
 
 # Связь с сервером и обновление QR. Срок действия ссылки задаёт сервер.
 API_TIMEOUT_SECONDS = 15
-ACCESS_CHECK_INTERVAL_SECONDS = 30
-RETRY_DELAY_SECONDS = 30
+MIN_API_POLL_INTERVAL_SECONDS = 30
 QR_REFRESH_BEFORE_EXPIRY_SECONDS = 60
-MIN_ACCESS_CHECK_DELAY_SECONDS = 1
-MIN_QR_REFRESH_DELAY_SECONDS = 5
 
 # Открытие заказа в развёрнутом окне браузера по умолчанию.
 BROWSER_WINDOW_TIMEOUT_SECONDS = 10
@@ -64,9 +63,14 @@ BROWSER_WINDOW_CHECK_INTERVAL_SECONDS = 0.1
 
 # Служебные пути и идентификаторы Windows.
 DEVICE_SETTINGS_PATH = Path(os.environ["LOCALAPPDATA"]) / "SpaceArena" / "device.bin"
+POLL_STAMP_PATH = DEVICE_SETTINGS_PATH.with_name("last-api-poll")
 BANNER_DIRECTORY = Path(__file__).resolve().parent / "banner"
+BANNER_CACHE = DEVICE_SETTINGS_PATH.with_name("banner-updates")
+BANNER_UPDATE_PREFIX = "/_banner/"
 BANNER_BIND_HOST = "127.0.0.1"  # Страница баннера доступна только на этом ПК.
-AGENT_MUTEX_NAME = r"Local\SpaceArenaOrdersAgent"
+# Один агент на профиль Windows, даже если открыт второй сеанс того же пользователя.
+PROFILE_ID = hashlib.sha256(os.path.normcase(str(DEVICE_SETTINGS_PATH)).encode()).hexdigest()
+AGENT_MUTEX_NAME = rf"Global\SpaceArenaOrdersAgent-{PROFILE_ID}"
 
 WM_WTSSESSION_CHANGE = 0x02B1
 WTS_SESSION_LOCK = 0x7
@@ -104,6 +108,18 @@ class BannerHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def translate_path(self, path):
+        if path.startswith(BANNER_UPDATE_PREFIX):
+            version, separator, asset = path[len(BANNER_UPDATE_PREFIX):].partition("/")
+            if separator and BANNER_VERSION.fullmatch(version):
+                bundled = self.directory
+                self.directory = str(BANNER_CACHE / version)
+                try:
+                    return super().translate_path("/" + asset)
+                finally:
+                    self.directory = bundled
+        return super().translate_path(path)
 
     def do_POST(self):
         host = self.local_host
@@ -261,37 +277,71 @@ def enroll_device(root):
     return config
 
 
-def update_guest_link(config, current, stop):
-    """Проверяет доступ стола и обновляет временную ссылку в фоновом потоке."""
+def wait_for_poll_slot(stop):
+    """Резервирует попытку до отправки, чтобы перезапуск не сбрасывал интервал."""
+    delay = 0
+    try:
+        last_poll = int(POLL_STAMP_PATH.read_text(encoding="ascii"))
+        elapsed = (time.monotonic_ns() - last_poll) / 1_000_000_000
+        # После перезагрузки Windows значение монотонных часов может стать меньше.
+        delay = max(0, MIN_API_POLL_INTERVAL_SECONDS - max(0, elapsed))
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        delay = MIN_API_POLL_INTERVAL_SECONDS
+    if stop.wait(delay):
+        return False
+
+    pending_stamp = POLL_STAMP_PATH.with_suffix(".tmp")
+    pending_stamp.write_text(str(time.monotonic_ns()), encoding="ascii")
+    pending_stamp.replace(POLL_STAMP_PATH)
+    return True
+
+
+def update_guest_link(config, current, stop, notify):
+    """Делает один запрос за проверку, в том числе при смене версии доступа."""
     opener = build_opener(NoRedirect())
-    refresh_at = 0
+    origin = config["origin"]
+    headers = {"Authorization": "Device " + config["secret"]}
     access_version = None
 
+    def publish(order_url, expires_at, status):
+        next_link = {"order_url": order_url, "expires_at": expires_at, "status": status}
+        if next_link != current:
+            current.update(next_link)
+            if not stop.is_set():
+                notify()
+
     while not stop.is_set():
-        delay = RETRY_DELAY_SECONDS
         try:
-            origin = config["origin"]
-            headers = {"Authorization": "Device " + config["secret"]}
-            if time.time() < refresh_at:
-                request = Request(origin + "/api/pc/status", headers=headers)
-                with opener.open(request, timeout=API_TIMEOUT_SECONDS) as response:
-                    latest_version = json.load(response).get("access_version")
+            if not wait_for_poll_slot(stop):
+                return
+        except OSError:
+            logging.warning("Could not reserve the device API poll slot", exc_info=True)
+            publish(None, 0, "Не удалось обновить QR. Повторяем подключение…")
+            stop.wait(MIN_API_POLL_INTERVAL_SECONDS)
+            continue
 
-                if latest_version == access_version:
-                    seconds_until_refresh = refresh_at - time.time()
-                    delay = min(
-                        ACCESS_CHECK_INTERVAL_SECONDS,
-                        max(MIN_ACCESS_CHECK_DELAY_SECONDS, seconds_until_refresh),
-                    )
-                    stop.wait(delay)
-                    continue
-
-                # Версия изменилась, старый QR больше не действует.
-                current.update(order_url=None, expires_at=0, status="Обновляем QR…")
-
-            request = Request(origin + "/api/pc/qr-token", headers=headers)
+        delay = MIN_API_POLL_INTERVAL_SECONDS
+        try:
+            check_status = (
+                access_version is not None
+                and time.time() < current["expires_at"] - QR_REFRESH_BEFORE_EXPIRY_SECONDS
+            )
+            if check_status:
+                path = "/api/pc/status?" + urlencode({"qr_version": access_version})
+            else:
+                path = "/api/pc/qr-token"
+            request = Request(origin + path, headers=headers)
             with opener.open(request, timeout=API_TIMEOUT_SECONDS) as response:
                 result = json.load(response)
+
+            if check_status and "order_url" not in result:
+                if result.get("access_version") != access_version:
+                    # Старый сервер отдаёт только версию. QR заберём при следующей проверке.
+                    access_version = None
+                    publish(None, 0, "Обновляем QR…")
+                continue
 
             expires_at = datetime.fromisoformat(result["expires_at"]).timestamp()
             order_url = result["order_url"]
@@ -301,32 +351,27 @@ def update_guest_link(config, current, stop):
                 raise ValueError("Unexpected order URL")
 
             # В QR попадёт готовая ссылка API с публичным адресом из PUBLIC_ORIGIN.
-            current.update(
-                order_url=order_url,
-                expires_at=expires_at,
-                status="Отсканируйте QR или нажмите на баннер",
-            )
             access_version = result.get("access_version")
-            refresh_at = expires_at - QR_REFRESH_BEFORE_EXPIRY_SECONDS
-            seconds_until_refresh = refresh_at - time.time()
-            delay = min(
-                ACCESS_CHECK_INTERVAL_SECONDS,
-                max(MIN_QR_REFRESH_DELAY_SECONDS, seconds_until_refresh),
-            )
+            publish(order_url, expires_at, "Отсканируйте QR или нажмите на баннер")
         except HTTPError as error:
-            refresh_at = 0
-            if error.code in (401, 403):
-                status = "Компьютер отключён. Обратитесь к сотруднику клуба."
-            else:
-                status = "Сервис временно недоступен. Повторяем подключение…"
-            current.update(order_url=None, expires_at=0, status=status)
+            try:
+                if error.code == 429:
+                    retry_after = error.headers.get("Retry-After", "")
+                    if retry_after.isdecimal():
+                        delay = max(delay, int(retry_after))
+                    continue
+                access_version = None
+                if error.code in (401, 403):
+                    publish(None, 0, "Компьютер отключён. Обратитесь к сотруднику клуба.")
+                else:
+                    publish(None, 0, "Сервис временно недоступен. Повторяем подключение…")
+            finally:
+                error.close()
         except Exception:
-            refresh_at = 0
-            current.update(
-                order_url=None, expires_at=0,
-                status="Нет связи с сервером. Повторяем подключение…",
-            )
-        stop.wait(delay)
+            access_version = None
+            publish(None, 0, "Нет связи с сервером. Повторяем подключение…")
+        finally:
+            stop.wait(delay)
 
 
 def lower_overlay(handle):
@@ -353,10 +398,71 @@ def foreground_is_fullscreen(handle):
 
 class SessionOverlay(QWebEngineView):
     session_lock_changed = Signal(bool)
+    guest_link_changed = Signal()
+    banner_update_ready = Signal(str)
 
-    def __init__(self):
+    def __init__(self, current, local_origin):
         super().__init__()
         self._session_handle = None
+        self._guest_link = current
+        self._local_origin = local_origin
+        self._active_banner = None
+        self._loading_banner = None
+        self._pending_banner = None
+        self.guest_link_changed.connect(self.sync_guest_link, Qt.ConnectionType.QueuedConnection)
+        self.banner_update_ready.connect(self.queue_banner, Qt.ConnectionType.QueuedConnection)
+        self.loadFinished.connect(self.on_guest_page_loaded)
+
+    def load_banner(self, version):
+        self._loading_banner = version
+        path = f"{BANNER_UPDATE_PREFIX}{version}/index.html" if version else "/"
+        self.load(QUrl(self._local_origin + path + "?embedded=1"))
+
+    @Slot(str)
+    def queue_banner(self, version):
+        if version != self._loading_banner:
+            self._pending_banner = version
+
+    def apply_pending_banner(self):
+        if self._pending_banner is None or self.page().isLoading():
+            return False
+        version, self._pending_banner = self._pending_banner, None
+        self.load_banner(version)
+        return True
+
+    @Slot()
+    def sync_guest_link(self):
+        page = self.page()
+        if page.isLoading() or page.lifecycleState() != QWebEnginePage.LifecycleState.Active:
+            return
+        if not page.url().toString().startswith(self._local_origin + "/"):
+            return
+        payload = json.dumps(self._guest_link.copy())
+        page.runJavaScript(
+            f"window.spaceArenaGuestLink = {payload};"
+            'window.dispatchEvent(new Event("space-arena-guest-link"));'
+        )
+
+    @Slot(bool)
+    def on_guest_page_loaded(self, loaded):
+        version = self._loading_banner
+        if loaded:
+            if version and version != self._active_banner:
+                try:
+                    write_version(BANNER_CACHE, "active", version)
+                except OSError:
+                    logging.warning("Could not save the selected banner version", exc_info=True)
+            self._active_banner = version
+            self.sync_guest_link()
+        elif version:
+            try:
+                write_version(BANNER_CACHE, "rejected", version)
+                if self._active_banner in (None, version):
+                    (BANNER_CACHE / "active").unlink(missing_ok=True)
+            except OSError:
+                logging.warning("Could not save the rejected banner version", exc_info=True)
+            fallback = self._active_banner if self._active_banner != version else None
+            self.load_banner(fallback)
 
     def watch_session(self, handle):
         try:
@@ -389,8 +495,8 @@ class SessionOverlay(QWebEngineView):
         super().closeEvent(event)
 
 
-def create_overlay(url):
-    window = SessionOverlay()
+def create_overlay(local_origin, current):
+    window = SessionOverlay(current, local_origin)
     window.setWindowTitle(BANNER_WINDOW_TITLE)
     window.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
     window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -411,7 +517,8 @@ def create_overlay(url):
         screen_width - left - right_margin,
         bottom - top,
     )
-    window.load(QUrl(url))
+    cached = read_version(BANNER_CACHE)
+    window.load_banner(cached if cached != read_version(BANNER_CACHE, "rejected") else None)
     return window
 
 
@@ -453,7 +560,7 @@ def watch_overlay_visibility(window, handle):
         window.show()
         lower_overlay(handle)
 
-    def check_fullscreen():
+    def check_fullscreen(apply_update=True):
         nonlocal fullscreen_since, animation_paused
         if session_locked:
             return True
@@ -469,8 +576,11 @@ def watch_overlay_visibility(window, handle):
             animation_paused = False
             if window.isHidden() and not unlock_timer.isActive():
                 restore_overlay()
-            elif was_paused and window.isVisible():
-                set_overlay_motion(page, True)
+            elif window.isVisible():
+                if was_paused:
+                    set_overlay_motion(page, True)
+                if apply_update and not unlock_timer.isActive():
+                    window.apply_pending_banner()
             return False
 
         now = time.monotonic()
@@ -490,13 +600,14 @@ def watch_overlay_visibility(window, handle):
 
     def replay_on_unlock():
         was_hidden = window.isHidden()
-        if not check_fullscreen() and not was_hidden:
-            window.reload()
+        if not check_fullscreen(apply_update=False) and not was_hidden:
+            if not window.apply_pending_banner() and not page.isLoading():
+                window.reload()
 
     def on_load_finished(loaded):
         if session_locked or unlock_timer.isActive():
             return
-        if check_fullscreen() and animation_paused and loaded and window.isVisible():
+        if check_fullscreen(apply_update=False) and animation_paused and loaded and window.isVisible():
             pause_overlay_animation(page)
 
     def on_session_lock_changed(is_locked):
@@ -546,8 +657,9 @@ def run():
         app = QApplication([])
         app.setApplicationName(BANNER_WINDOW_TITLE)
         app.setApplicationDisplayName(BANNER_WINDOW_TITLE)
-        window = create_overlay(f"http://{BANNER_BIND_HOST}:{server.server_port}/")
+        window = create_overlay(f"http://{BANNER_BIND_HOST}:{server.server_port}", current)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        window.destroyed.connect(lambda: stop.set())
         window.destroyed.connect(app.quit)
         window.show()
         handle = int(window.winId())
@@ -555,7 +667,12 @@ def run():
 
         app.aboutToQuit.connect(window.unwatch_session)
         watch_overlay_visibility(window, handle)
-        threading.Thread(target=update_guest_link, args=(config, current, stop), daemon=True).start()
+        threading.Thread(
+            target=update_guest_link, args=(config, current, stop, window.guest_link_changed.emit), daemon=True,
+        ).start()
+        threading.Thread(
+            target=watch_updates, args=(BANNER_CACHE, stop, window.banner_update_ready.emit), daemon=True,
+        ).start()
         return app.exec()
     finally:
         stop.set()

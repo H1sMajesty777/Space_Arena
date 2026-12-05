@@ -350,9 +350,8 @@
   border: 1px solid rgb(193 143 255 / 0.3);
   border-radius: 18px;
   color: #fff;
-  background: rgb(15 8 30 / 0.88);
+  background: rgb(15 8 30 / 0.94);
   box-shadow: 0 12px 38px rgb(0 0 0 / 0.35);
-  backdrop-filter: blur(12px);
   opacity: 0;
   animation: controls-in 0.7s var(--settled) ease forwards;
 }

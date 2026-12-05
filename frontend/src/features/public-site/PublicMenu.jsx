@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { MenuBrand } from '../../components/SiteBrand';
 import { PUBLIC_KITCHEN_HOURS } from '../../config/menu';
 import { DISHES, MENU } from './content';
@@ -7,6 +7,16 @@ import { HeadlineWord } from './AnimatedText';
 import { REDUCED_MOTION } from './usePublicMotion';
 
 const dishesById = new Map(DISHES.map((dish) => [dish.id, dish]));
+const menuCategories = MENU.map((category, index) => ({
+  ...category,
+  id: `m${index}`,
+  items: category.items.map(([name, note, price]) => ({
+    name,
+    note,
+    price,
+    keywords: `${name}${note} ${price} ₽`.toLowerCase(),
+  })),
+}));
 const photoDirections = [
   [-80, 0],
   [80, 0],
@@ -18,7 +28,7 @@ const photoDirections = [
   [75, 55],
 ];
 
-function PhotoScatter({ photos, categoryIndex }) {
+const PhotoScatter = memo(function PhotoScatter({ photos, categoryIndex }) {
   if (!photos.length) return null;
 
   let seed = categoryIndex * 97 + 13;
@@ -53,7 +63,7 @@ function PhotoScatter({ photos, categoryIndex }) {
               '--d': `${(index * 0.12).toFixed(2)}s`,
             }}
           >
-            <img src={images[id]} alt={dish.name} loading="lazy" />
+            <img src={images[id]} alt={dish.name} loading="lazy" decoding="async" />
             <figcaption>
               {dish.name} · {dish.price} ₽
             </figcaption>
@@ -62,9 +72,9 @@ function PhotoScatter({ photos, categoryIndex }) {
       })}
     </div>
   );
-}
+});
 
-function FeaturedDishes() {
+const FeaturedDishes = memo(function FeaturedDishes() {
   const [expanded, setExpanded] = useState(false);
 
   function toggle(event) {
@@ -86,7 +96,13 @@ function FeaturedDishes() {
             data-tilt=""
             style={{ '--d': `${(index % 4) * 0.08}s` }}
           >
-            <img src={images[dish.id]} alt={dish.name} loading="lazy" draggable={false} />
+            <img
+              src={images[dish.id]}
+              alt={dish.name}
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+            />
             <div>
               <h4>{dish.name}</h4>
               <p>{dish.note}</p>
@@ -106,24 +122,66 @@ function FeaturedDishes() {
       </button>
     </div>
   );
-}
+});
+
+const MenuResults = memo(function MenuResults({ categories }) {
+  return (
+    <div className="w">
+      <div className="mg" id="mg">
+        {categories.map(({ id, title, visible, allDay, items, photos }, index) => (
+          <div className="mc" id={id} key={id} hidden={!visible}>
+            <section className="ms gl rv" data-g="" style={{ '--d': `${(index % 2) * 0.1}s` }}>
+              <div className="mh2">
+                <span className="no">{String(index + 1).padStart(2, '0')}</span>
+                <h3>{title}</h3>
+                {allDay && <em>24/7</em>}
+              </div>
+              <ul>
+                {items.map(({ name, note, price, visible }) => (
+                  <li key={name} hidden={!visible}>
+                    <div>
+                      <b>{name}</b>
+                      {note && <small>{note}</small>}
+                    </div>
+                    <s />
+                    <span>{price} ₽</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <PhotoScatter photos={photos} categoryIndex={index} />
+          </div>
+        ))}
+      </div>
+      <p
+        className="no2"
+        id="no"
+        role="status"
+        hidden={categories.some((category) => category.visible)}
+      >
+        Ничего не найдено
+      </p>
+    </div>
+  );
+});
 
 export function PublicMenu({ hidden, header }) {
   const [search, setSearch] = useState('');
   const [onlyAllDay, setOnlyAllDay] = useState(false);
   const bar = useRef(null);
-  const query = search.trim().toLowerCase();
-  const categories = MENU.map((category, index) => {
-    const items = category.items.map(([name, note, price]) => ({
-      name,
-      note,
-      price,
-      visible:
-        (!onlyAllDay || category.allDay) &&
-        `${name}${note} ${price} ₽`.toLowerCase().includes(query),
-    }));
-    return { ...category, id: `m${index}`, items, visible: items.some((item) => item.visible) };
-  });
+  const query = useDeferredValue(search.trim().toLowerCase());
+  const categories = useMemo(
+    () =>
+      menuCategories.map((category) => {
+        const enabled = !onlyAllDay || category.allDay;
+        const items = category.items.map((item) => ({
+          ...item,
+          visible: enabled && item.keywords.includes(query),
+        }));
+        return { ...category, items, visible: items.some((item) => item.visible) };
+      }),
+    [onlyAllDay, query],
+  );
 
   function scrollToCategory(id) {
     const block = document.getElementById(id);
@@ -154,6 +212,7 @@ export function PublicMenu({ hidden, header }) {
           src={images.hachapuriImeretian}
           alt=""
           loading="lazy"
+          decoding="async"
           data-p=".12"
           draggable={false}
         />
@@ -162,6 +221,7 @@ export function PublicMenu({ hidden, header }) {
           src={images.plov}
           alt=""
           loading="lazy"
+          decoding="async"
           data-p="-.1"
           draggable={false}
         />
@@ -170,6 +230,7 @@ export function PublicMenu({ hidden, header }) {
           src={images.caesar}
           alt=""
           loading="lazy"
+          decoding="async"
           data-p=".08"
           draggable={false}
         />
@@ -204,42 +265,7 @@ export function PublicMenu({ hidden, header }) {
       </div>
 
       <FeaturedDishes />
-      <div className="w">
-        <div className="mg" id="mg">
-          {categories.map(({ id, title, visible, allDay, items, photos }, index) => (
-            <div className="mc" id={id} key={id} hidden={!visible}>
-              <section className="ms gl rv" data-g="" style={{ '--d': `${(index % 2) * 0.1}s` }}>
-                <div className="mh2">
-                  <span className="no">{String(index + 1).padStart(2, '0')}</span>
-                  <h3>{title}</h3>
-                  {allDay && <em>24/7</em>}
-                </div>
-                <ul>
-                  {items.map(({ name, note, price, visible }) => (
-                    <li key={name} hidden={!visible}>
-                      <div>
-                        <b>{name}</b>
-                        {note && <small>{note}</small>}
-                      </div>
-                      <s />
-                      <span>{price} ₽</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-              <PhotoScatter photos={photos} categoryIndex={index} />
-            </div>
-          ))}
-        </div>
-        <p
-          className="no2"
-          id="no"
-          role="status"
-          hidden={categories.some((category) => category.visible)}
-        >
-          Ничего не найдено
-        </p>
-      </div>
+      <MenuResults categories={categories} />
     </main>
   );
 }

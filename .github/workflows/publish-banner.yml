@@ -1,0 +1,93 @@
+name: Publish desktop banner
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-banner-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Build and package the desktop banner
+        run: |
+          npm install --global pnpm@10.34.3
+          pnpm --dir banner install --frozen-lockfile
+          pnpm --dir banner exec tsc --noEmit
+          pnpm --dir banner exec vite build --base ./
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          sys.path.insert(0, "agent")
+          from banner_updates import MAX_ARCHIVE_BYTES, extract_banner
+
+          dist = Path("banner/dist")
+          output = Path(os.environ["RUNNER_TEMP"])
+          version = os.environ["GITHUB_RUN_NUMBER"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+          archive_path = output / "SpaceArena-Banner.zip"
+          with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
+              for file in sorted(dist.rglob("*")):
+                  if file.is_file() and not file.name.startswith("."):
+                      if file.read_bytes().startswith(b"version https://git-lfs.github.com/spec/v1"):
+                          raise SystemExit(f"Git LFS content missing: {file}")
+                      archive.write(file, file.relative_to(dist).as_posix())
+          data = archive_path.read_bytes()
+          if len(data) > MAX_ARCHIVE_BYTES:
+              raise SystemExit("Banner archive exceeds the download limit")
+          with TemporaryDirectory() as temp:
+              extract_banner(data, Path(temp))
+          (output / "banner-update.json").write_text(json.dumps({
+              "protocol": 1,
+              "version": version,
+              "sha256": hashlib.sha256(data).hexdigest(),
+          }) + "\n", encoding="ascii")
+          PY
+      - name: Publish the release and advance the update channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          channel=space-arena-banner-updates
+          endpoint="repos/$GITHUB_REPOSITORY/contents/banner-update.json"
+          version="$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$channel" --silent; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$channel" -f sha="$GITHUB_SHA" --silent
+          fi
+
+          existing=$(gh api "$endpoint?ref=$channel" 2>/dev/null || true)
+          extra=()
+          if [[ -n "$existing" ]]; then
+            current=$(jq -r '.content' <<< "$existing" | base64 --decode | jq -r '.version')
+            latest=$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)
+            if [[ "$current" == "$version" || "$latest" != "$version" ]]; then
+              echo "Banner $current is already published."
+              exit 0
+            fi
+            extra=(-f "sha=$(jq -r '.sha' <<< "$existing")")
+          fi
+
+          tag="banner-$version"
+          gh release create "$tag" "$RUNNER_TEMP/SpaceArena-Banner.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Desktop banner $version" --notes "Automatic update for the Space Arena desktop banner."
+          gh api "$endpoint" --method PUT --silent -f branch="$channel" \
+            -f message="Publish desktop banner $version" \
+            -f "content=$(base64 -w0 "$RUNNER_TEMP/banner-update.json")" "${extra[@]}"

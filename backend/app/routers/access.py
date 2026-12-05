@@ -4,13 +4,14 @@ import hashlib
 import json
 import math
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, RedirectResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
@@ -23,6 +24,14 @@ from ..visits import get_visit, join_visit
 
 router = APIRouter()
 COOKIE = "space_guest"
+ENROLLMENT_SECONDS = 600
+DEVICE_POLL_INTERVAL_SECONDS = 30
+DEVICE_POLL_LIMIT_SCRIPT = """
+local remaining = redis.call('PTTL', KEYS[1])
+if remaining >= 0 then return math.max(remaining, 1) end
+redis.call('SET', KEYS[1], '1', 'EX', ARGV[1])
+return 0
+"""
 
 
 def digest(value):
@@ -86,44 +95,67 @@ async def session_info(session: dict = Depends(require_guest)):
     }
 
 
-@router.get("/api/pc/qr-token")
-async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
+async def require_device_access(request, db, *, token_request=False):
     require_transport()
-    await rate_limit("device-ip:" + request.client.host, 120, 60)
+    if token_request:
+        await rate_limit("device-ip:" + request.client.host, 120, 60)
+    else:
+        await rate_limit("heartbeat:" + request.client.host, 300, 60)
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Device ") or len(auth) > 256:
-        raise HTTPException(401, "Нужен секрет устройства")
-    pc = await db.scalar(select(ClubPC).where(ClubPC.secret_hash == digest(auth[7:])))
+        raise HTTPException(401 if token_request else 403, "Нужен секрет устройства")
+
+    secret_hash = digest(auth[7:])
+    remaining_ms = await redis.eval(
+        DEVICE_POLL_LIMIT_SCRIPT, 1, "limit:device-poll:" + secret_hash, DEVICE_POLL_INTERVAL_SECONDS,
+    )
+    if remaining_ms:
+        raise HTTPException(
+            429,
+            "Слишком много запросов. Попробуйте позже.",
+            headers={"Retry-After": str(math.ceil(remaining_ms / 1000))},
+        )
+
+    pc = await db.scalar(select(ClubPC).where(ClubPC.secret_hash == secret_hash))
     if not pc or not pc.active:
         raise HTTPException(403, "Компьютер отключён или секрет заменён")
     table = await db.get(ClubTable, pc.table_id)
     if not table or not table.active:
         raise HTTPException(403, "Стол отключён")
-    await rate_limit("device:" + str(pc.id), 5, 60)
+    return pc, table
+
+
+async def issue_device_qr(pc, table, now):
     token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
     data = {"table_id": table.id, "table_number": table.number, "pc_id": pc.id,
             "pc_version": pc.version, "table_version": table.version, "created_at": now.timestamp(), "scan_count": 0}
     await redis.set("qr:" + digest(token), json.dumps(data), ex=settings.qr_token_seconds)
-    pc.last_seen = now
-    await db.commit()
     return {"temp_token": token, "table_id": table.id, "access_version": f"{pc.version}:{table.version}",
             "expires_at": datetime.fromtimestamp(now.timestamp() + settings.qr_token_seconds, timezone.utc).isoformat(),
             "order_url": settings.public_origin.rstrip("/") + "/order?" + urlencode({"table": table.id, "t": token})}
 
 
-@router.get("/api/pc/status")
-async def device_status(request: Request, db: AsyncSession = Depends(get_db)):
-    require_transport()
-    await rate_limit("heartbeat:" + request.client.host, 300, 60)
-    auth = request.headers.get("authorization", "")
-    pc = await db.scalar(select(ClubPC).where(ClubPC.secret_hash == digest(auth[7:]))) if auth.startswith("Device ") else None
-    table = await db.get(ClubTable, pc.table_id) if pc else None
-    if not pc or not table or not pc.active or not table.active:
-        raise HTTPException(403, "Устройство или стол отключены")
-    pc.last_seen = datetime.now(timezone.utc)
+@router.get("/api/pc/qr-token")
+async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
+    pc, table = await require_device_access(request, db, token_request=True)
+    now = datetime.now(timezone.utc)
+    result = await issue_device_qr(pc, table, now)
+    pc.last_seen = now
     await db.commit()
-    return {"active": True, "access_version": f"{pc.version}:{table.version}"}
+    return result
+
+
+@router.get("/api/pc/status")
+async def device_status(request: Request, qr_version: str | None = None, db: AsyncSession = Depends(get_db)):
+    pc, table = await require_device_access(request, db)
+    now = datetime.now(timezone.utc)
+    access_version = f"{pc.version}:{table.version}"
+    result = {"active": True, "access_version": access_version}
+    if qr_version is not None and qr_version != access_version:
+        result.update(await issue_device_qr(pc, table, now))
+    pc.last_seen = now
+    await db.commit()
+    return result
 
 
 @router.get("/order")
@@ -189,6 +221,15 @@ class TableInput(BaseModel):
     number: int = Field(ge=1, le=500)
 
 
+class SetupPlace(TableInput):
+    pc_name: str = Field(min_length=1, max_length=100)
+
+
+class TableSetupInput(BaseModel):
+    places: list[SetupPlace] = Field(min_length=1, max_length=500)
+    enroll_pcs: bool = True
+
+
 class PCInput(BaseModel):
     table_id: int
     name: str = Field(min_length=1, max_length=100)
@@ -218,15 +259,57 @@ async def create_table(payload: TableInput, db: AsyncSession = Depends(get_db)):
     return {"id": table.id, "number": table.number}
 
 
+@router.post("/api/admin/tables/setup", dependencies=[Depends(require_admin)])
+async def setup_tables(payload: TableSetupInput, db: AsyncSession = Depends(get_db)):
+    names = {place.number: place.pc_name for place in payload.places}
+    numbers = sorted(names)
+    created = await db.scalars(
+        insert(ClubTable)
+        .values([{"number": number} for number in numbers])
+        .on_conflict_do_nothing(index_elements=[ClubTable.number])
+        .returning(ClubTable.number)
+    )
+    created_numbers = sorted(created.all())
+    enrollments = []
+    skipped = []
+    if payload.enroll_pcs:
+        # Serialize first-PC setup against other batches and individual registrations.
+        tables = (await db.scalars(
+            select(ClubTable).where(ClubTable.number.in_(numbers)).order_by(ClubTable.number).with_for_update()
+        )).all()
+        occupied = set(await db.scalars(
+            select(ClubPC.table_id).where(ClubPC.table_id.in_([table.id for table in tables]))
+        ))
+        devices = {}
+        for table in tables:
+            if not table.active or table.id in occupied:
+                skipped.append(table.number)
+                continue
+            devices[table.number] = new_pc(table.id, names[table.number])
+        db.add_all(devices.values())
+        await db.flush()
+        codes = await issue_enrollments(devices.values())
+        enrollments = [
+            {"number": number, **code} for number, code in zip(devices, codes)
+        ]
+    await db.commit()
+    return {"created_numbers": created_numbers, "enrollments": enrollments, "skipped_numbers": skipped}
+
+
+def new_pc(table_id, name):
+    return ClubPC(name=name, table_id=table_id, secret_hash=digest(secrets.token_urlsafe(48)))
+
+
 @router.post("/api/admin/pcs", dependencies=[Depends(require_admin)])
 async def create_pc(payload: PCInput, db: AsyncSession = Depends(get_db)):
-    if not await db.get(ClubTable, payload.table_id):
+    if not await db.get(ClubTable, payload.table_id, with_for_update=True):
         raise HTTPException(404, "Стол не найден")
-    secret = secrets.token_urlsafe(48)
-    pc = ClubPC(name=payload.name, table_id=payload.table_id, secret_hash=digest(secret))
+    pc = new_pc(payload.table_id, payload.name)
     db.add(pc)
+    await db.flush()
+    [code] = await issue_enrollments([pc])
     await db.commit()
-    return {"id": pc.id, "enrollment_code": await enrollment_code(pc)}
+    return {"id": pc.id, **code}
 
 
 @router.patch("/api/admin/{kind}/{identifier}/active", dependencies=[Depends(require_admin)])
@@ -252,14 +335,32 @@ async def rotate(identifier: int, db: AsyncSession = Depends(get_db)):
     secret = secrets.token_urlsafe(48)
     pc.secret_hash = digest(secret)
     pc.version += 1
+    [code] = await issue_enrollments([pc])
     await db.commit()
-    return {"enrollment_code": await enrollment_code(pc)}
-
-
-async def enrollment_code(pc):
-    code = secrets.token_urlsafe(24)
-    await redis.set("enroll:" + digest(code), json.dumps({"id": pc.id, "version": pc.version}), ex=600)
     return code
+
+
+async def issue_enrollments(pcs):
+    if not pcs:
+        return []
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=ENROLLMENT_SECONDS)
+    result = []
+    async with redis.pipeline() as pipeline:
+        for pc in pcs:
+            code = secrets.token_urlsafe(24)
+            pipeline.set(
+                "enroll:" + digest(code),
+                json.dumps({"id": pc.id, "version": pc.version}),
+                ex=ENROLLMENT_SECONDS,
+            )
+            result.append({
+                "pc_id": pc.id,
+                "pc_name": pc.name,
+                "enrollment_code": code,
+                "expires_at": expires_at,
+            })
+        await pipeline.execute()
+    return result
 
 
 class EnrollmentInput(BaseModel):
