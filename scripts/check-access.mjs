@@ -10,9 +10,11 @@ async function call(path, {method='GET', body, headers={}, expected=200}={}) {
  assert.ok([expected].flat().includes(response.status), `${method} ${path.split('?')[0]} returned ${response.status}`);
  return response;
 }
-function openPollSlot(headers) {
- const key = 'limit:device-poll:' + createHash('sha256').update(headers.Authorization.slice(7)).digest('hex');
- execFileSync('docker',[...compose,'redis','redis-cli','DEL',key]);
+async function burst(path, count, options) {
+ const batchSize = 32;
+ for (let offset = 0; offset < count; offset += batchSize) {
+  await Promise.all(Array.from({length:Math.min(batchSize,count-offset)}, () => call(path,options)));
+ }
 }
 const login = await (await call('/api/admin/login',{method:'POST',body:{username:env.ADMIN_USERNAME,password:env.ADMIN_PASSWORD}})).json();
 const admin = {Authorization:`Bearer ${login.access_token}`};
@@ -50,18 +52,40 @@ for (const code of codes) {
 const bulkDevice = await (await call('/api/pc/enroll',{method:'POST',body:{code:codes[0].enrollment_code}})).json();
 await call('/api/pc/enroll',{method:'POST',body:{code:codes[0].enrollment_code},expected:403});
 const bulkHeaders = {Authorization:`Device ${bulkDevice.device_secret}`};
-const simultaneousPolls = await Promise.all([
- call('/api/pc/status',{headers:bulkHeaders,expected:[200,429]}),
- call('/api/pc/qr-token',{headers:bulkHeaders,expected:[200,429]}),
+const bannerReport = {version:'8-1',available:'9-1',status:'pending',checked_at:Math.floor(Date.now()/1000)};
+const bannerHeaders = {'X-Space-Arena-Banner-Report':JSON.stringify(bannerReport)};
+const [, qrResponse] = await Promise.all([
+ call('/api/pc/status',{headers:{...bulkHeaders,...bannerHeaders}}),
+ call('/api/pc/qr-token',{headers:bulkHeaders}),
 ]);
-assert.deepEqual(simultaneousPolls.map(response=>response.status).sort(),[200,429]);
-for (const response of [
- simultaneousPolls.find(response=>response.status===429),
- await call('/api/pc/qr-token',{headers:bulkHeaders,expected:429}),
-]) {
- const retry = Number(response.headers.get('retry-after'));
- assert.ok(retry > 0 && retry <= 30);
-}
+const firstQR = await qrResponse.json();
+const nextQR = await (await call('/api/pc/qr-token',{headers:bulkHeaders})).json();
+assert.ok(firstQR.temp_token && nextQR.temp_token);
+assert.notEqual(firstQR.temp_token,nextQR.temp_token);
+await burst('/api/pc/qr-token',121,{headers:bulkHeaders});
+await burst('/api/pc/status',301,{headers:bulkHeaders});
+const bannerFor = async (id) => (await (await call('/api/admin/access',{headers:admin})).json())
+ .pcs.find(pc=>pc.id===id).banner_report;
+const firstReport = await bannerFor(codes[0].pc_id);
+assert.deepEqual(firstReport,{
+ ...bannerReport,reported_at:firstReport.reported_at,version_seen_at:firstReport.reported_at,
+});
+await call('/api/pc/status',{headers:{...bulkHeaders,'X-Space-Arena-Banner-Report':'{"status":"not-a-status"}'}});
+assert.deepEqual(await bannerFor(codes[0].pc_id),firstReport);
+await call('/api/pc/status',{headers:{
+ ...bulkHeaders,'X-Space-Arena-Banner-Report':JSON.stringify({...bannerReport,version:'9-1',status:'current'}),
+}});
+const installedReport = await bannerFor(codes[0].pc_id);
+assert.equal(installedReport.version,'9-1');
+assert.equal(installedReport.status,'current');
+assert.notEqual(installedReport.version_seen_at,firstReport.version_seen_at);
+await call('/api/pc/status',{headers:{
+ ...bulkHeaders,'X-Space-Arena-Banner-Report':JSON.stringify({version:'9-1',status:'waiting'}),
+}});
+const restartedReport = await bannerFor(codes[0].pc_id);
+assert.deepEqual(restartedReport,{...installedReport,reported_at:restartedReport.reported_at});
+await call(`/api/admin/pcs/${codes[0].pc_id}/rotate`,{method:'POST',headers:admin});
+assert.equal(await bannerFor(codes[0].pc_id),null);
 
 async function device(number, existingTable) {
  const table = existingTable || await (await call('/api/admin/tables',{method:'POST',headers:admin,body:{number}})).json();
@@ -97,7 +121,6 @@ assert.equal((await tableBill(manualTable)).version,manualBill.version);
 await flag(manualTable,{version:manualBill.version,flagged:true});
 await close(manualTable,manualBill);
 assert.equal((await tableBill(manualTable)).flagged,false);
-openPollSlot(a.headers);
 const unchanged = await (await call(
  `/api/pc/status?qr_version=${encodeURIComponent(a.token.access_version)}`,{headers:a.headers},
 )).json();
@@ -119,6 +142,8 @@ const [guest, other, guestB, guestSibling] = await Promise.all([a.token,a.token,
 assert.notEqual(guest.Cookie,other.Cookie);
 const sessionFor = async (headers) => (await call('/api/session',{headers})).json();
 const visit = await sessionFor(guest);
+const scanPath = `/order?table=${a.table.id}&t=${a.token.temp_token}`;
+await burst(scanPath,128,{headers:guest,expected:303});
 assert.equal((await sessionFor(other)).visit_id,visit.visit_id);
 assert.equal((await sessionFor(other)).expires_at,visit.expires_at);
 assert.notEqual((await sessionFor(guestSibling)).visit_id,visit.visit_id);
@@ -137,7 +162,6 @@ await call('/api/session/end',{method:'POST',headers:guest,expected:404});
 assert.equal((await (await call('/api/orders/my',{headers:other})).json())[0].id,order.id);
 assert.equal((await (await call('/api/orders/my',{headers:guestB})).json()).length,0);
 assert.equal((await (await call('/api/orders/my',{headers:guestSibling})).json()).length,0);
-openPollSlot(a.headers);
 const rotated = await (await call('/api/pc/qr-token',{headers:a.headers})).json();
 assert.equal((await sessionFor(await enter(rotated))).visit_id,visit.visit_id);
 await call('/api/session',{headers:guest});
@@ -254,7 +278,6 @@ await call('/api/session',{headers:guestSibling,expected:403});
 await call('/api/session',{headers:guestB});
 await call(new URL(rotated.order_url).pathname+new URL(rotated.order_url).search,{expected:403});
 await call(new URL(sibling.token.order_url).pathname+new URL(sibling.token.order_url).search,{expected:403});
-openPollSlot(a.headers);
 const fresh = await (await call(
  `/api/pc/status?qr_version=${encodeURIComponent(rotated.access_version)}`,{headers:a.headers},
 )).json();
@@ -264,7 +287,6 @@ const nextGuest = await enter(fresh);
 assert.notEqual((await sessionFor(nextGuest)).visit_id,visit.visit_id);
 assert.equal((await (await call('/api/orders/my',{headers:nextGuest})).json()).length,0);
 assert.deepEqual((await cartFor(nextGuest)).items,[]);
-openPollSlot(sibling.headers);
 const siblingFresh = await (await call('/api/pc/qr-token',{headers:sibling.headers})).json();
 const nextSibling = await enter(siblingFresh);
 assert.notEqual((await sessionFor(nextSibling)).visit_id,siblingCart.visit_id);
@@ -285,14 +307,11 @@ if (racingOrder.status === 201) {
  assert.equal(racingClose.status,204);
 }
 await call(`/api/admin/pcs/${a.pc.id}/active`,{method:'PATCH',headers:admin,body:{active:false}});
-openPollSlot(a.headers);
 await call('/api/pc/qr-token',{headers:a.headers,expected:403});
 await call('/api/session',{headers:guest,expected:403});
-openPollSlot(a.headers);
 await call('/api/pc/status',{headers:a.headers,expected:403});
 await call(`/api/admin/pcs/${b.pc.id}/rotate`,{method:'POST',headers:admin});
-openPollSlot(b.headers);
 await call('/api/pc/qr-token',{headers:b.headers,expected:403});
 const logs = execFileSync('docker',['compose','-p','spacearenafrontendcheck','-f','docker-compose.yml','-f','docker-compose.preview.yml','logs','api','web'],{encoding:'utf8'});
 assert.ok(!logs.includes(a.headers.Authorization.slice(7)) && !logs.includes(a.token.temp_token));
-console.log('PASS: shared device request limit, rotating QR, shared visits, cart concurrency, floor map, manual flags, concurrent settlement, visit reset, opening hours, and order snapshots');
+console.log('PASS: banner reports, repeated QR issuance and scans, rotating QR, shared visits, cart concurrency, floor map, manual flags, concurrent settlement, visit reset, opening hours, and order snapshots');

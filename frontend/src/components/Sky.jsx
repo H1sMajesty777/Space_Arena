@@ -2,174 +2,135 @@ import { useEffect, useRef } from 'react';
 import { snowflakes } from './winter/snowflakes';
 import { isWinterTheme } from '../theme';
 
-const COMPACT_SKY = '(max-width: 820px), (hover: none)';
-const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
-const FRAME_INTERVAL = 1000 / 30;
-const MAX_COMPACT_STARS = 56;
+// Different tile sizes keep the three fields from visibly repeating together.
+// Rasterize the dots once and let the compositor move each field as a whole.
+function starField(width, height, count, radius, speed, depth) {
+  let dots = '';
+  for (let i = 0; i < count; i++) {
+    const x = Math.round(2 + Math.random() * (width - 4));
+    const y = Math.round(2 + Math.random() * (height - 4));
+    const opacity = (0.35 + Math.random() * 0.55).toFixed(2);
+    dots += `<circle cx="${x}" cy="${y}" r="${radius}" opacity="${opacity}"/>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" fill="#efeaff">${dots}</svg>`;
+  return {
+    backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`,
+    '--start': `${(-depth * 0.87 * height) / speed}s`,
+    '--period': `${height / speed}s`,
+    '--depth': depth,
+  };
+}
+
+const fields = [
+  starField(1021, 419, 126, 0.7, 18, 0.3),
+  starField(877, 503, 66, 0.92, 40, 0.62),
+  starField(947, 593, 35, 1.15, 73, 1),
+];
 
 export function Sky({ className = 'space-sky club-sky', cursorGlow = false }) {
   const reference = useRef(null);
   const glowRef = useRef(null);
 
   useEffect(() => {
-    const canvas = reference.current;
-    const context = canvas.getContext('2d');
-    if (!context) return;
+    const sky = reference.current;
+    const meteor = sky.querySelector('.meteor');
     const glow = glowRef.current;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let flight;
 
-    const compact = matchMedia(COMPACT_SKY);
-    const reduced = matchMedia(REDUCED_MOTION);
-    let width = 0;
-    let height = 0;
-    let stars = [];
-    let comet = null;
-    let frame = null;
-    let lastPaint = 0;
-    let glowPosition = null;
-    let mouseX = 0;
-    let mouseY = 0;
-
-    function drawComet(step) {
-      if (!comet && Math.random() < 0.004 * step) {
-        comet = { x: Math.random() * width, y: Math.random() * height * 0.5, life: 0 };
-      }
-      if (!comet) return;
-      comet.x += 14 * step;
-      comet.y += 6 * step;
-      comet.life += step;
-      const { x, y } = comet;
-      const trail = context.createLinearGradient(x - 120, y - 52, x, y);
-      trail.addColorStop(0, 'transparent');
-      trail.addColorStop(1, '#fff');
-      context.globalAlpha = 1;
-      context.strokeStyle = trail;
-      context.lineWidth = 2;
-      context.beginPath();
-      context.moveTo(x - 120, y - 52);
-      context.lineTo(x, y);
-      context.stroke();
-      if (comet.life > 70) comet = null;
-    }
-
-    function paint(time, step = 1) {
-      const full = !compact.matches && !reduced.matches;
-      const scroll = full ? window.scrollY : 0;
-      context.clearRect(0, 0, width, height);
-      for (const star of stars) {
-        const y = (((star.y * height - scroll * star.depth * 0.25) % height) + height) % height;
-        const x = star.x * width - (full ? mouseX * star.depth * 40 : 0);
-        context.globalAlpha = full
-          ? 0.35 + 0.65 * Math.abs(Math.sin(time / 900 + star.phase))
-          : 0.7;
-        context.fillStyle = star.depth > 0.75 ? '#c9a7ff' : '#fff';
-        const size = star.depth * 2.2;
-        context.fillRect(x, y + (full ? mouseY * star.depth * 18 : 0), size, size);
-      }
-      if (full && !isWinterTheme) drawComet(step);
-      if (glowPosition) {
-        glow.style.transform = `translate(${glowPosition.x}px, ${glowPosition.y}px)`;
-        glow.hidden = false;
-        glowPosition = null;
-      }
-    }
-
-    function schedule() {
-      if (document.hidden || compact.matches || reduced.matches) return;
-      frame = requestAnimationFrame(draw);
-    }
-
-    function draw(time) {
-      frame = null;
-      const elapsed = time - lastPaint;
-      if (elapsed >= FRAME_INTERVAL - 1) {
-        lastPaint = time;
-        paint(time, Math.min(elapsed, 100) / (1000 / 60));
-      }
-      schedule();
-    }
-
-    function stop() {
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = null;
-    }
-
-    function resize() {
-      const w = Math.max(1, canvas.clientWidth);
-      const h = Math.max(1, canvas.clientHeight);
-      if (width !== w) width = canvas.width = w;
-      if (height !== h) height = canvas.height = h;
-      const count = Math.floor(Math.min(compact.matches ? MAX_COMPACT_STARS : 240, width / 5));
-      stars = stars.slice(0, count);
-      while (stars.length < count) {
-        stars.push({
-          x: Math.random(),
-          y: Math.random(),
-          depth: Math.random() * 0.9 + 0.1,
-          phase: Math.random() * 6,
-        });
-      }
-      if (!document.hidden) {
-        lastPaint = performance.now();
-        paint(lastPaint, 0);
-      }
-    }
-
-    function sync() {
-      stop();
-      if (document.hidden || compact.matches || reduced.matches) hideGlow();
-      if (document.hidden) return;
-      if (compact.matches || reduced.matches) comet = null;
-      resize();
-      schedule();
+    function launch(delay) {
+      const slope = 0.32 + Math.random() * 0.25;
+      const distance = Math.min(innerWidth * 0.88, (innerHeight * 0.55) / slope, 860);
+      const x = distance + Math.random() * (innerWidth - distance);
+      const y = innerHeight * (0.12 + Math.random() * 0.21);
+      const position = (d) =>
+        `translate3d(${x - d}px, ${y + d * slope}px, 0) rotate(${Math.PI - Math.atan(slope)}rad)`;
+      flight = meteor.animate(
+        [
+          { transform: position(0), opacity: 0 },
+          { offset: 0.16, opacity: 0.9 },
+          { offset: 0.8, opacity: 0.9 },
+          { transform: position(distance), opacity: 0 },
+        ],
+        { delay, duration: 670 + distance * 0.48 },
+      );
+      flight.onfinish = () => launch(2400 + Math.random() * 3000);
     }
 
     function pointer(event) {
-      if (compact.matches || reduced.matches || event.pointerType !== 'mouse') return;
-      mouseX = event.clientX / width - 0.5;
-      mouseY = event.clientY / height - 0.5;
-      if (glow) glowPosition = { x: event.clientX, y: event.clientY };
+      if (reduced.matches || event.pointerType !== 'mouse') return;
+      const { clientX, clientY } = event;
+      sky.style.setProperty('--sky-x', `${(clientX / innerWidth - 0.5) * 64}px`);
+      sky.style.setProperty('--sky-y', `${(clientY / innerHeight - 0.5) * 48}px`);
+      if (glow) {
+        glow.style.transform = `translate3d(${clientX}px, ${clientY}px, 0)`;
+        glow.hidden = false;
+      }
     }
 
-    function hideGlow() {
-      glowPosition = null;
+    function resetPointer() {
+      sky.style.removeProperty('--sky-x');
+      sky.style.removeProperty('--sky-y');
       if (glow) glow.hidden = true;
     }
 
-    window.addEventListener('resize', resize);
-    window.addEventListener('pointermove', pointer, { passive: true });
-    document.addEventListener('visibilitychange', sync);
-    compact.addEventListener('change', sync);
-    reduced.addEventListener('change', sync);
-    if (glow) {
-      document.documentElement.addEventListener('pointerleave', hideGlow);
-      window.addEventListener('blur', hideGlow);
+    function scroll() {
+      // Advancing the same amount of time moves the faster foreground stars further.
+      if (!reduced.matches) sky.style.setProperty('--sky-delay', `${-Math.max(0, scrollY) / 220}s`);
     }
+
+    function stopFlight() {
+      if (!flight) return;
+      flight.onfinish = null;
+      flight.cancel();
+    }
+
+    function sync() {
+      stopFlight();
+      sky.classList.toggle('paused', document.hidden);
+      if (document.hidden || reduced.matches) resetPointer();
+      else {
+        scroll();
+        launch(1800);
+      }
+    }
+
+    window.addEventListener('pointermove', pointer, { passive: true });
+    window.addEventListener('scroll', scroll, { passive: true });
+    window.addEventListener('blur', resetPointer);
+    document.documentElement.addEventListener('pointerleave', resetPointer);
+    document.addEventListener('visibilitychange', sync);
+    reduced.addEventListener('change', sync);
     sync();
     return () => {
-      stop();
-      window.removeEventListener('resize', resize);
+      stopFlight();
       window.removeEventListener('pointermove', pointer);
+      window.removeEventListener('scroll', scroll);
+      window.removeEventListener('blur', resetPointer);
+      document.documentElement.removeEventListener('pointerleave', resetPointer);
       document.removeEventListener('visibilitychange', sync);
-      compact.removeEventListener('change', sync);
       reduced.removeEventListener('change', sync);
-      document.documentElement.removeEventListener('pointerleave', hideGlow);
-      window.removeEventListener('blur', hideGlow);
     };
   }, [cursorGlow]);
 
   return (
-    <div className={className} aria-hidden="true">
-      <canvas id="sky" ref={reference} />
-      <div className="au a" />
-      <div className="au b" />
-      {cursorGlow && <div id="cg" ref={glowRef} hidden />}
-      {isWinterTheme && (
-        <div className="winter-snow">
-          {snowflakes.map((style) => (
-            <i key={style.left} style={style} />
-          ))}
-        </div>
-      )}
-    </div>
+    <>
+      <div className={className} ref={reference} aria-hidden="true">
+        <div className="au a" />
+        <div className="au b" />
+        {fields.map((style) => (
+          <div className="star-field" key={style['--depth']} style={style} />
+        ))}
+        <div className="meteor" />
+        {isWinterTheme && (
+          <div className="winter-snow">
+            {snowflakes.map((style) => (
+              <i key={style.left} style={style} />
+            ))}
+          </div>
+        )}
+      </div>
+      {cursorGlow && <div id="cg" ref={glowRef} aria-hidden="true" hidden />}
+    </>
   );
 }

@@ -1,37 +1,24 @@
+import { ClubMap } from './ClubMap';
 import { contacts } from './contacts';
 import { images } from './images';
 import { Prices } from './Prices';
+import { Zones } from './Zones.jsx';
 import { AnimatedNumber, HeadlineWord } from './AnimatedText';
 import { PUBLIC_KITCHEN_HOURS } from '../../config/menu';
 import { SiteBrand } from '../../components/SiteBrand';
 
-const zones = [
-  {
-    image: 'openSpace',
-    name: 'Open Space',
-    price: 300,
-    description: 'Главный зал: ряд мощных ПК на RTX 5070 и мониторы 380/300 Гц.',
-  },
-  {
-    image: 'bootcamp',
-    alt: 'Bootcamp',
-    name: 'Space Vip',
-    price: 490,
-    description: 'Командные сессии, уедененное пространсто, а также бар рядом.',
-  },
-  {
-    image: 'psVip',
-    name: 'PlayStation VIP',
-    price: 1200,
-    description: 'Приватная комната: PS5 Pro, ТВ 65″ 4K, стол для компании.',
-  },
-  {
-    image: 'lounge',
-    name: 'Лаунж',
-    description: 'Диваны и мягкий свет — перезагрузка между матчами.',
-  },
-  { image: 'reception', name: 'Ресепшен', description: 'Космическое место где всегда помогут.' },
-];
+function ClubOrbit() {
+  return (
+    <div className="art" aria-hidden="true">
+      <i className="rg" />
+      <i className="rg" />
+      <div className="orbit-scale" />
+      <div className="sym">
+        <SiteBrand src={images.symbol} />
+      </div>
+    </div>
+  );
+}
 
 function Hero({ booking }) {
   return (
@@ -46,11 +33,11 @@ function Hero({ booking }) {
               <HeadlineWord text="ARENA" start={5} />
             </span>
           </h1>
-          <p className="lead rv" style={{ '--d': '0.9s' }}>
-            RTX 5070 Ti, OLED-мониторы 500 Гц, PlayStation 5 Pro и собственная кухня — всё в одном
-            космическом пространстве.
+          <p className="lead rv" style={{ '--d': '0.35s' }}>
+            ПК с&nbsp;RTX&nbsp;5070 и&nbsp;5070&nbsp;Ti, комнаты с&nbsp;PS5&nbsp;Pro
+            и&nbsp;грузинская кухня Guliani.
           </p>
-          <div className="act rv" style={{ '--d': '1.1s' }}>
+          <div className="act rv" style={{ '--d': '0.5s' }}>
             <a className="btn hero-booking" data-m="" {...booking}>
               Забронировать
             </a>
@@ -61,47 +48,48 @@ function Hero({ booking }) {
               Меню
             </a>
           </div>
+          <a className="hero-address" href="#contacts">
+            <span>{contacts.address} ↗</span>
+            <span>{contacts.hours}</span>
+          </a>
         </div>
-        <div className="art" data-p=".05" aria-hidden="true">
-          <i className="rg" />
-          <i className="rg" />
-          <i className="rg" />
-          <SiteBrand className="sym" src={images.symbol} />
-          <span className="chip a">
-            <i />
-            SYSTEM ONLINE
-          </span>
-          <span className="chip b">ENTER THE ARENA</span>
-        </div>
+        <ClubOrbit />
       </section>
       <div className="w stats">
-        <div className="gl rv" data-g="">
+        <div className="rv">
           <b>
             <AnimatedNumber value={500} /> Гц
           </b>
           <span>OLED-мониторы</span>
         </div>
-        <div className="gl rv" style={{ '--d': '0.1s' }} data-g="">
-          <b>
-            <AnimatedNumber value={9} />
-          </b>
-          <span>Форматов зон</span>
+        <div className="rv" style={{ '--d': '0.1s' }}>
+          <a href="#zones">
+            <b>
+              <AnimatedNumber value={9} /> зон
+            </b>
+            <span>Посмотреть залы ↓</span>
+          </a>
         </div>
-        <div className="gl rv" style={{ '--d': '0.2s' }} data-g="">
+        <div className="rv" style={{ '--d': '0.2s' }}>
           <b>
             <AnimatedNumber value={65} />″ 4K
           </b>
-          <span>PlayStation-комнаты</span>
+          <span>ТВ для PlayStation</span>
         </div>
-        <div className="gl rv" style={{ '--d': '0.3s' }} data-g="">
+        <div className="rv" style={{ '--d': '0.3s' }}>
           <b>Logitech</b>
-          <span>Периферия в PC-зонах</span>
+          <span>Периферия для ПК</span>
         </div>
       </div>
       <div className="tk" aria-hidden="true">
-        <div>
-          PLAY BEYOND LIMITS <i>✦</i> SPACE ARENA <i>✦</i> YOUR GAME. YOUR RULES. <i>✦</i> PLAY
-          BEYOND LIMITS <i>✦</i> SPACE ARENA <i>✦</i> YOUR GAME. YOUR RULES. <i>✦</i>
+        <div className="tk-track">
+          {[0, 1].map((copy) => (
+            <span className="tk-copy" key={copy}>
+              PLAY BEYOND LIMITS<i>✦</i>
+              <b>SPACE ARENA</b>
+              <i>✦</i>YOUR GAME. YOUR RULES.<i>✦</i>
+            </span>
+          ))}
         </div>
       </div>
     </>
@@ -109,39 +97,28 @@ function Hero({ booking }) {
 }
 
 function Contacts({ booking, phone, telegram }) {
+  const { latitude, longitude } = contacts.coordinates;
+  const directions = `https://yandex.ru/maps/?rtext=~${latitude},${longitude}&rtt=auto`;
+
   return (
-    <section className="s w" id="contacts">
-      <p className="eb">03 / Контакты</p>
-      <h2 className="rv">
-        Свяжись <span className="gr">с нами</span>
-      </h2>
-      <div className="cg" id="cl">
-        <div className="gl cc rv">
-          <small>ТЕЛЕФОН</small>
-          <a className="big" href={phone}>
-            {contacts.phone}
+    <section className="club-location" id="contacts" aria-labelledby="location-title">
+      <ClubMap />
+      <div className="location-layout w">
+        <h2 id="location-title">Как <span>добраться</span></h2>
+        <div className="location-info">
+          <span className="location-metro">Метро Раменки</span>
+          <h3>{contacts.address}</h3>
+          <p>Москва · {contacts.hours}</p>
+          <a className="btn" href={directions} target="_blank" rel="noopener">
+            Построить маршрут ↗
           </a>
-        </div>
-        <div className="gl cc rv" style={{ '--d': '.1s' }}>
-          <small>TELEGRAM</small>
-          <a className="btn" href={telegram} target="_blank" rel="noopener">
-            Открыть профиль ↗
-          </a>
-        </div>
-        <div className="gl cc rv" style={{ '--d': '.2s' }}>
-          <small>АДРЕС</small>
-          <b>{contacts.address}</b>
-        </div>
-        <div className="gl cc rv" style={{ '--d': '.3s' }}>
-          <small>РЕЖИМ РАБОТЫ</small>
-          <b>{contacts.hours}</b>
-        </div>
-        <div className="gl cc rv" style={{ '--d': '.4s' }}>
-          <small>ОНЛАЙН-БРОНИРОВАНИЕ</small>
-          <b>Забронируй место в мобильном приложении</b>
-          <a className="btn" {...booking}>
-            Забронировать
-          </a>
+          <div className="location-links">
+            <a href={phone}>{contacts.phone}</a>
+            <a href={telegram} target="_blank" rel="noopener">
+              Telegram ↗
+            </a>
+            <a {...booking}>Забронировать</a>
+          </div>
         </div>
       </div>
     </section>
@@ -152,35 +129,7 @@ export function Home({ hidden, booking, phone, telegram }) {
   return (
     <main id="home" hidden={hidden}>
       <Hero booking={booking} />
-      <section className="s w" id="zones">
-        <p className="eb">01 / Игровые зоны</p>
-        <h2 className="rv">
-          Выбирай свою <span className="gr">орбиту</span>
-        </h2>
-        <div className="bx">
-          {zones.map(({ image, name, alt, price, description }, index) => (
-            <article
-              key={image}
-              className="z gl rv tl"
-              data-tilt=""
-              style={{ '--d': `${(index % 3) / 10}s` }}
-            >
-              <img
-                src={images[image]}
-                loading="lazy"
-                decoding="async"
-                alt={alt ?? name}
-                draggable={false}
-              />
-              {price && <em>от {price} ₽ / час</em>}
-              <div>
-                <h3>{name}</h3>
-                <p>{description}</p>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
+      <Zones booking={booking} />
 
       <Prices />
 

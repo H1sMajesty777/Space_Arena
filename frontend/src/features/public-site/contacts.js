@@ -5,6 +5,7 @@ export const contacts = {
   phone: '+7 999 545 2121',
   telegram: '@SpaceArenaRamenki', // @username или полная ссылка https://t.me/...
   address: 'Мичуринский проспект, 27',
+  coordinates: { latitude: 55.697468, longitude: 37.500234 },
   hours: 'Круглосуточно',
   booking: '', // ссылка или deeplink мобильного приложения брони; пока пусто — кнопка покажет «скоро»
 };

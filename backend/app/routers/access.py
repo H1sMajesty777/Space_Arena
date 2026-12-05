@@ -5,11 +5,12 @@ import json
 import math
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, RedirectResponse, HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,13 +26,6 @@ from ..visits import get_visit, join_visit
 router = APIRouter()
 COOKIE = "space_guest"
 ENROLLMENT_SECONDS = 600
-DEVICE_POLL_INTERVAL_SECONDS = 30
-DEVICE_POLL_LIMIT_SCRIPT = """
-local remaining = redis.call('PTTL', KEYS[1])
-if remaining >= 0 then return math.max(remaining, 1) end
-redis.call('SET', KEYS[1], '1', 'EX', ARGV[1])
-return 0
-"""
 
 
 def digest(value):
@@ -95,27 +89,13 @@ async def session_info(session: dict = Depends(require_guest)):
     }
 
 
-async def require_device_access(request, db, *, token_request=False):
+async def require_device_access(request, db, *, missing_secret_status=403):
     require_transport()
-    if token_request:
-        await rate_limit("device-ip:" + request.client.host, 120, 60)
-    else:
-        await rate_limit("heartbeat:" + request.client.host, 300, 60)
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Device ") or len(auth) > 256:
-        raise HTTPException(401 if token_request else 403, "Нужен секрет устройства")
+        raise HTTPException(missing_secret_status, "Нужен секрет устройства")
 
     secret_hash = digest(auth[7:])
-    remaining_ms = await redis.eval(
-        DEVICE_POLL_LIMIT_SCRIPT, 1, "limit:device-poll:" + secret_hash, DEVICE_POLL_INTERVAL_SECONDS,
-    )
-    if remaining_ms:
-        raise HTTPException(
-            429,
-            "Слишком много запросов. Попробуйте позже.",
-            headers={"Retry-After": str(math.ceil(remaining_ms / 1000))},
-        )
-
     pc = await db.scalar(select(ClubPC).where(ClubPC.secret_hash == secret_hash))
     if not pc or not pc.active:
         raise HTTPException(403, "Компьютер отключён или секрет заменён")
@@ -135,13 +115,52 @@ async def issue_device_qr(pc, table, now):
             "order_url": settings.public_origin.rstrip("/") + "/order?" + urlencode({"table": table.id, "t": token})}
 
 
+class BannerReportInput(BaseModel):
+    version: str | None = Field(default=None, pattern=r"^(bundled|[0-9]{1,20}-[0-9]{1,6})$")
+    available: str | None = Field(default=None, pattern=r"^[0-9]{1,20}-[0-9]{1,6}$")
+    checked_at: int | None = Field(default=None, ge=0, le=253402300799, strict=True)
+    status: Literal[
+        "waiting", "checking", "current", "pending", "no_release", "check_error", "download_error", "load_error"
+    ]
+
+
+async def record_device_poll(pc, request, db, now):
+    values = {"last_seen": now}
+    raw = request.headers.get("x-space-arena-banner-report", "")
+    if 0 < len(raw) <= 512:
+        try:
+            report = BannerReportInput.model_validate_json(raw).model_dump()
+        except ValidationError:
+            pass
+        else:
+            previous = pc.banner_report or {}
+            if report["checked_at"] is None and previous:
+                report["checked_at"] = previous.get("checked_at")
+                report["available"] = previous.get("available")
+                if report["status"] == "waiting" and report["version"] in (None, previous.get("version")):
+                    report["version"] = previous.get("version")
+                    if previous["status"] != "checking":
+                        report["status"] = previous["status"]
+            reported_at = now.isoformat()
+            report["reported_at"] = reported_at
+            report["version_seen_at"] = None
+            if report["version"]:
+                report["version_seen_at"] = (
+                    previous.get("version_seen_at") if previous.get("version") == report["version"] else reported_at
+                )
+            values["banner_report"] = report
+    await db.execute(
+        update(ClubPC).where(ClubPC.id == pc.id, ClubPC.secret_hash == pc.secret_hash).values(**values)
+    )
+    await db.commit()
+
+
 @router.get("/api/pc/qr-token")
 async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
-    pc, table = await require_device_access(request, db, token_request=True)
+    pc, table = await require_device_access(request, db, missing_secret_status=401)
     now = datetime.now(timezone.utc)
     result = await issue_device_qr(pc, table, now)
-    pc.last_seen = now
-    await db.commit()
+    await record_device_poll(pc, request, db, now)
     return result
 
 
@@ -153,15 +172,13 @@ async def device_status(request: Request, qr_version: str | None = None, db: Asy
     result = {"active": True, "access_version": access_version}
     if qr_version is not None and qr_version != access_version:
         result.update(await issue_device_qr(pc, table, now))
-    pc.last_seen = now
-    await db.commit()
+    await record_device_poll(pc, request, db, now)
     return result
 
 
 @router.get("/order")
 async def enter(request: Request, db: AsyncSession = Depends(get_db)):
     require_transport()
-    await rate_limit("entry:" + request.client.host, 120, 60)
     token = request.query_params.get("t")
     try:
         if token is None:
@@ -244,7 +261,8 @@ async def list_access(db: AsyncSession = Depends(get_db)):
     tables = (await db.scalars(select(ClubTable).order_by(ClubTable.number))).all()
     pcs = (await db.scalars(select(ClubPC).order_by(ClubPC.id))).all()
     return {"tables": [{"id": t.id, "number": t.number, "active": t.active} for t in tables],
-            "pcs": [{"id": p.id, "name": p.name, "table_id": p.table_id, "active": p.active, "last_seen": p.last_seen} for p in pcs]}
+            "pcs": [{"id": p.id, "name": p.name, "table_id": p.table_id, "active": p.active,
+                     "last_seen": p.last_seen, "banner_report": p.banner_report} for p in pcs]}
 
 
 @router.post("/api/admin/tables", dependencies=[Depends(require_admin)])
@@ -334,6 +352,8 @@ async def rotate(identifier: int, db: AsyncSession = Depends(get_db)):
         raise HTTPException(404)
     secret = secrets.token_urlsafe(48)
     pc.secret_hash = digest(secret)
+    pc.banner_report = None
+    pc.last_seen = None
     pc.version += 1
     [code] = await issue_enrollments([pc])
     await db.commit()

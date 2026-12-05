@@ -4,6 +4,7 @@ COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 COPY backend/club-settings.json /app/backend/
+ARG VITE_YANDEX_MAPS_KEY
 RUN npm run build
 
 FROM nginx:1.27-alpine

@@ -22,6 +22,7 @@ async def initialize_database():
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS served_at TIMESTAMPTZ",
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ",
         "ALTER TABLE tables ADD COLUMN IF NOT EXISTS bar_flagged BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE pcs ADD COLUMN IF NOT EXISTS banner_report JSON",
         "CREATE INDEX IF NOT EXISTS ix_orders_open_table ON orders (table_id) WHERE paid_at IS NULL AND status <> 'cancelled'",
         "CREATE INDEX IF NOT EXISTS ix_orders_session_id ON orders(session_id)",
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS visit_id VARCHAR(64) REFERENCES guest_visits(id)",

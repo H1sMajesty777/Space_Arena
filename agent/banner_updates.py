@@ -13,6 +13,8 @@ import time
 import zipfile
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
+from threading import Lock
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -34,6 +36,27 @@ STATIC_SUFFIXES = {
 }
 SAFE_COMPONENT = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*[a-zA-Z0-9_-]|[a-zA-Z0-9_]")
 WINDOWS_DEVICES = {"AUX", "CON", "NUL", "PRN"} | {f"{kind}{n}" for kind in ("COM", "LPT") for n in range(10)}
+
+
+class BannerReport:
+    def __init__(self):
+        self._lock = Lock()
+        self._data = {"version": None, "available": None, "checked_at": None, "status": "waiting"}
+
+    def update(self, **fields):
+        with self._lock:
+            self._data.update(fields)
+
+    def loaded(self, version):
+        with self._lock:
+            self._data["version"] = version or "bundled"
+            available = self._data["available"]
+            if version and available and version_parts(version) >= version_parts(available):
+                self._data["status"] = "current"
+
+    def snapshot(self):
+        with self._lock:
+            return self._data.copy()
 
 
 class GitHubRedirects(HTTPRedirectHandler):
@@ -67,6 +90,10 @@ def read_version(cache, name="active"):
     if VERSION.fullmatch(version) and (cache / version / "index.html").is_file():
         return version
     return None
+
+
+def version_parts(version):
+    return tuple(map(int, version.split("-")))
 
 
 def write_version(cache, name, version):
@@ -104,22 +131,20 @@ def extract_banner(data, directory):
             raise ValueError("Incomplete banner archive")
 
 
-def stage_update(cache, opener, stop):
+def published_release(opener, stop):
     manifest = json.loads(fetch_bytes(opener, CHANNEL_URL, 4096, stop))
     if not isinstance(manifest, dict) or manifest.get("protocol") != 1:
-        return None
+        raise ValueError("Unsupported banner update protocol")
     version = manifest.get("version")
     digest = manifest.get("sha256")
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise ValueError("Invalid banner version")
     if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("Invalid banner checksum")
-    active = read_version(cache)
-    if active and tuple(map(int, active.split("-"))) >= tuple(map(int, version.split("-"))):
-        return None
-    if version == read_version(cache, "rejected"):
-        return None
+    return version, digest
 
+
+def stage_update(cache, opener, stop, version, digest):
     destination = cache / version
     if not (destination / "index.html").is_file():
         url = f"{RELEASE_URL}/banner-{version}/SpaceArena-Banner.zip"
@@ -131,16 +156,16 @@ def stage_update(cache, opener, stop):
             staged.mkdir()
             extract_banner(data, staged)
             staged.rename(destination)
-    return version
 
 
-def watch_updates(cache, stop, on_ready):
+def watch_updates(cache, stop, on_ready, report):
     opener = build_opener(GitHubRedirects())
     stamp = cache / "last-check"
     offered = None
     if stop.wait(random.uniform(30, 180)):
         return
     while not stop.is_set():
+        failure = "check_error"
         try:
             cache.mkdir(parents=True, exist_ok=True)
             if stamp.exists():
@@ -148,16 +173,37 @@ def watch_updates(cache, stop, on_ready):
                 if stop.wait(max(0, CHECK_INTERVAL - age)):
                     return
             stamp.touch()
-            version = stage_update(cache, opener, stop)
-            if version and version != offered and not stop.is_set():
-                keep = {version, offered, read_version(cache)}
-                for directory in cache.iterdir():
-                    if VERSION.fullmatch(directory.name) and directory.is_dir() and directory.name not in keep:
-                        shutil.rmtree(directory, ignore_errors=True)
-                offered = version
-                on_ready(version)
+            report.update(checked_at=int(time.time()), status="checking")
+            version, digest = published_release(opener, stop)
+            report.update(available=version)
+            active = read_version(cache)
+            if active and version_parts(active) >= version_parts(version):
+                loaded = report.snapshot()["version"]
+                report.update(status="current" if loaded == active else "waiting")
+            elif version == read_version(cache, "rejected"):
+                report.update(status="load_error")
+            else:
+                failure = "download_error"
+                stage_update(cache, opener, stop, version, digest)
+                report.update(status="pending")
+                if version != offered and not stop.is_set():
+                    keep = {version, offered, active}
+                    for directory in cache.iterdir():
+                        if VERSION.fullmatch(directory.name) and directory.is_dir() and directory.name not in keep:
+                            shutil.rmtree(directory, ignore_errors=True)
+                    offered = version
+                    on_ready(version)
+        except HTTPError as error:
+            error.close()
+            if not stop.is_set():
+                if failure == "check_error" and error.code == 404:
+                    report.update(status="no_release", available=None)
+                else:
+                    report.update(status=failure)
+                    logging.warning("Could not check or install the banner update", exc_info=True)
         except (OSError, ValueError, RuntimeError, HTTPException, zipfile.BadZipFile):
             if not stop.is_set():
+                report.update(status=failure)
                 logging.warning("Could not check or install the banner update", exc_info=True)
         if stop.wait(CHECK_INTERVAL):
             return

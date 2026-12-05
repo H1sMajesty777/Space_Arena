@@ -34,7 +34,7 @@ from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
-from banner_updates import VERSION as BANNER_VERSION, read_version, watch_updates, write_version
+from banner_updates import BannerReport, VERSION as BANNER_VERSION, read_version, watch_updates, write_version
 from watchdog import EXIT_SETUP_REQUIRED
 
 
@@ -298,7 +298,7 @@ def wait_for_poll_slot(stop):
     return True
 
 
-def update_guest_link(config, current, stop, notify):
+def update_guest_link(config, current, stop, notify, banner_report):
     """Делает один запрос за проверку, в том числе при смене версии доступа."""
     opener = build_opener(NoRedirect())
     origin = config["origin"]
@@ -332,7 +332,8 @@ def update_guest_link(config, current, stop, notify):
                 path = "/api/pc/status?" + urlencode({"qr_version": access_version})
             else:
                 path = "/api/pc/qr-token"
-            request = Request(origin + path, headers=headers)
+            report = json.dumps(banner_report.snapshot(), separators=(",", ":"))
+            request = Request(origin + path, headers={**headers, "X-Space-Arena-Banner-Report": report})
             with opener.open(request, timeout=API_TIMEOUT_SECONDS) as response:
                 result = json.load(response)
 
@@ -401,11 +402,12 @@ class SessionOverlay(QWebEngineView):
     guest_link_changed = Signal()
     banner_update_ready = Signal(str)
 
-    def __init__(self, current, local_origin):
+    def __init__(self, current, local_origin, banner_report):
         super().__init__()
         self._session_handle = None
         self._guest_link = current
         self._local_origin = local_origin
+        self._banner_report = banner_report
         self._active_banner = None
         self._loading_banner = None
         self._pending_banner = None
@@ -453,8 +455,10 @@ class SessionOverlay(QWebEngineView):
                 except OSError:
                     logging.warning("Could not save the selected banner version", exc_info=True)
             self._active_banner = version
+            self._banner_report.loaded(version)
             self.sync_guest_link()
         elif version:
+            self._banner_report.update(status="load_error")
             try:
                 write_version(BANNER_CACHE, "rejected", version)
                 if self._active_banner in (None, version):
@@ -463,6 +467,8 @@ class SessionOverlay(QWebEngineView):
                 logging.warning("Could not save the rejected banner version", exc_info=True)
             fallback = self._active_banner if self._active_banner != version else None
             self.load_banner(fallback)
+        else:
+            self._banner_report.update(version=None, status="load_error")
 
     def watch_session(self, handle):
         try:
@@ -495,8 +501,8 @@ class SessionOverlay(QWebEngineView):
         super().closeEvent(event)
 
 
-def create_overlay(local_origin, current):
-    window = SessionOverlay(current, local_origin)
+def create_overlay(local_origin, current, banner_report):
+    window = SessionOverlay(current, local_origin, banner_report)
     window.setWindowTitle(BANNER_WINDOW_TITLE)
     window.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
     window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -646,6 +652,7 @@ def run():
         return EXIT_SETUP_REQUIRED
 
     stop = threading.Event()
+    banner_report = BannerReport()
     current = {"order_url": None, "expires_at": 0, "status": "Подключаемся…"}
     BannerHandler.current = current
     handler = partial(BannerHandler, directory=str(BANNER_DIRECTORY))
@@ -657,7 +664,7 @@ def run():
         app = QApplication([])
         app.setApplicationName(BANNER_WINDOW_TITLE)
         app.setApplicationDisplayName(BANNER_WINDOW_TITLE)
-        window = create_overlay(f"http://{BANNER_BIND_HOST}:{server.server_port}", current)
+        window = create_overlay(f"http://{BANNER_BIND_HOST}:{server.server_port}", current, banner_report)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         window.destroyed.connect(lambda: stop.set())
         window.destroyed.connect(app.quit)
@@ -668,10 +675,14 @@ def run():
         app.aboutToQuit.connect(window.unwatch_session)
         watch_overlay_visibility(window, handle)
         threading.Thread(
-            target=update_guest_link, args=(config, current, stop, window.guest_link_changed.emit), daemon=True,
+            target=update_guest_link,
+            args=(config, current, stop, window.guest_link_changed.emit, banner_report),
+            daemon=True,
         ).start()
         threading.Thread(
-            target=watch_updates, args=(BANNER_CACHE, stop, window.banner_update_ready.emit), daemon=True,
+            target=watch_updates,
+            args=(BANNER_CACHE, stop, window.banner_update_ready.emit, banner_report),
+            daemon=True,
         ).start()
         return app.exec()
     finally:

@@ -1,3 +1,6 @@
+export const TARIFF_PERIODS = ['1 час', 'День', 'Ночь'];
+export const TARIFF_DAYS = { weekday: 'Будни', weekend: 'Выходные' };
+
 /* ---------- Цены: [1 час, День, Ночь] отдельно для будней и выходных ---------- */
 export const PRICES = [
   {

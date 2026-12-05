@@ -1,16 +1,31 @@
 import { useState } from 'react';
-import { PRICES } from './content';
+import { PRICES, TARIFF_DAYS, TARIFF_PERIODS } from './content';
 import { images } from './images';
 import { AnimatedNumber } from './AnimatedText';
 
-const columns = ['1 час', 'День', 'Ночь'];
 const backdrop = {
   '--price-backdrop': `url("${images.priceBg}")`,
   '--price-backdrop-mobile': `url("${images.priceBgMobile}")`,
 };
 
+const clubTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Moscow',
+  weekday: 'short',
+  hour: 'numeric',
+  hourCycle: 'h23',
+});
+
+function getDefaultTariff() {
+  const parts = clubTime.formatToParts(new Date());
+  const weekday = parts.find(({ type }) => type === 'weekday').value;
+  const hour = Number(parts.find(({ type }) => type === 'hour').value);
+  const isWeekend = weekday === 'Sat' || weekday === 'Sun' || (weekday === 'Fri' && hour >= 18);
+
+  return isWeekend ? 'weekend' : 'weekday';
+}
+
 export function Prices() {
-  const [mode, setMode] = useState('weekday');
+  const [mode, setMode] = useState(getDefaultTariff);
 
   return (
     <section className="s w" id="prices">
@@ -18,13 +33,9 @@ export function Prices() {
       <h2 className="rv">
         Тарифы <span className="gr">клуба</span>
       </h2>
-      <div
-        className={`tabs rv${mode === 'weekend' ? ' r' : ''}`}
-        role="group"
-        aria-label="Дни тарифа"
-      >
+      <div className="tabs rv" data-day={mode} role="group" aria-label="Дни тарифа">
         <i aria-hidden="true" />
-        {Object.entries({ weekday: 'Будни', weekend: 'Выходные' }).map(([key, label]) => (
+        {Object.entries(TARIFF_DAYS).map(([key, label]) => (
           <button
             key={key}
             className={key === mode ? 'on' : undefined}
@@ -49,8 +60,8 @@ export function Prices() {
                 <p>{row.specs}</p>
               </div>
               {row[mode].map((price, column) => (
-                <div className="pc" key={columns[column]}>
-                  <i>{columns[column]}</i>
+                <div className="pc" key={TARIFF_PERIODS[column]}>
+                  <i>{TARIFF_PERIODS[column]}</i>
                   <AnimatedNumber value={price} rubles />
                 </div>
               ))}

@@ -84,6 +84,7 @@ class ClubPC(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    banner_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class GuestVisit(Base):

@@ -3,6 +3,7 @@ import { placeName, tableRooms } from '../../config/floor';
 import { BAR_REFRESH_MS } from '../../config/orders';
 import { usePolling } from '../../hooks/usePolling';
 import { Modal } from '../Modal';
+import { BannerReports } from './BannerReports';
 import { EnrollmentCodes } from './EnrollmentCodes';
 
 const otherRoom = 'Вне схемы';
@@ -55,6 +56,7 @@ export function TableAccess({ api, visible }) {
   const [expanded, setExpanded] = useState(null);
   const [rangeOpen, setRangeOpen] = useState(false);
   const [codesOpen, setCodesOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
   const refreshAttempt = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -196,6 +198,9 @@ export function TableAccess({ api, visible }) {
   return (
     <section className="table-access club-form" aria-labelledby="table-access-title">
       <h2 id="table-access-title">Места и компьютеры</h2>
+      {visible && reportsOpen && data && (
+        <BannerReports places={places} loadError={loadError} onClose={() => setReportsOpen(false)} />
+      )}
       <EnrollmentCodes
         codes={codes}
         setCodes={setCodes}
@@ -252,6 +257,9 @@ export function TableAccess({ api, visible }) {
                 onClick={() => setRangeOpen(!rangeOpen)}
               >
                 По номерам
+              </button>
+              <button type="button" className="table-access-button" onClick={() => setReportsOpen(true)}>
+                Обновления баннеров
               </button>
             </div>
             {rangeOpen && (

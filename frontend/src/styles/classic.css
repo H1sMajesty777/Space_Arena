@@ -10,15 +10,15 @@
 
 .space-sky {
   background:
-    radial-gradient(ellipse 90% 65% at 95% 0%, #38156096, transparent),
-    radial-gradient(ellipse 85% 65% at 0% 100%, #28134d7d, transparent),
+    radial-gradient(ellipse 65% 80% at 98% 12%, #351a61c9, transparent),
+    radial-gradient(ellipse 62% 65% at 2% 97%, #251357b8, transparent),
     var(--bg);
 }
 
 .au.a {
-  background: radial-gradient(circle, #8b2bff99, transparent 68%);
+  background: radial-gradient(ellipse 47% 30%, #9951ff70, transparent);
 }
 
 .au.b {
-  background: radial-gradient(circle, #4a1fd699, transparent 68%);
+  background: radial-gradient(ellipse 42% 28%, #5644ed74, transparent);
 }

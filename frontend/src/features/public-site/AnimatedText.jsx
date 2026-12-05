@@ -15,7 +15,8 @@ export function AnimatedNumber({ value, rubles = false }) {
   useEffect(() => {
     const element = number.current;
     const format = (amount) => amount.toLocaleString('ru-RU') + (rubles ? ' ₽' : '');
-    if (matchMedia(COMPACT_EFFECTS).matches || matchMedia(REDUCED_MOTION).matches) {
+    const reduced = matchMedia(REDUCED_MOTION);
+    if (reduced.matches || (!rubles && matchMedia(COMPACT_EFFECTS).matches)) {
       element.textContent = format(value);
       return;
     }
@@ -25,9 +26,9 @@ export function AnimatedNumber({ value, rubles = false }) {
       if (!entry.isIntersecting) return;
       observer.disconnect();
       element.textContent = format(0);
-      const start = performance.now() + (rubles ? 250 : 0);
+      const start = performance.now();
       function count(now) {
-        const progress = Math.min(1, Math.max(0, (now - start) / 1100));
+        const progress = reduced.matches ? 1 : Math.min(1, Math.max(0, (now - start) / 780));
         element.textContent = format(Math.round(value * (1 - (1 - progress) ** 4)));
         if (progress < 1) frame = requestAnimationFrame(count);
       }
@@ -40,7 +41,15 @@ export function AnimatedNumber({ value, rubles = false }) {
     };
   }, [value, rubles]);
 
-  if (rubles) return <b ref={number}>{value.toLocaleString('ru-RU')} ₽</b>;
+  if (rubles)
+    return (
+      <b className="animated-price">
+        <span className="price-for-screen-reader">{value.toLocaleString('ru-RU')} ₽</span>
+        <span ref={number} aria-hidden="true">
+          {value.toLocaleString('ru-RU')} ₽
+        </span>
+      </b>
+    );
   return (
     <u ref={number} style={{ textDecoration: 'none' }}>
       {value}

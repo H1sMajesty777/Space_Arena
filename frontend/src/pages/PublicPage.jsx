@@ -1,3 +1,4 @@
+import { usePhotoTilt } from '../hooks/usePhotoTilt';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Sky } from '../components/Sky';
 import { SiteBrand } from '../components/SiteBrand';
@@ -80,13 +81,11 @@ function Footer({ booking }) {
 export function PublicPage() {
   const hash = useSyncExternalStore(subscribeToHash, readHash);
   const showMenu = hash === '#menu';
-  const [visited, setVisited] = useState({ home: !showMenu, menu: showMenu });
-  const view = showMenu ? 'menu' : 'home';
-  if (!visited[view]) setVisited({ ...visited, [view]: true });
   const root = useRef(null);
   const header = useRef(null);
   const [bookingNotice, setBookingNotice] = useState(0);
-  usePublicMotion(root, view);
+  usePublicMotion(root);
+  usePhotoTilt(root);
 
   useLayoutEffect(() => {
     const element = header.current;
@@ -154,8 +153,8 @@ export function PublicPage() {
         </div>
       </header>
 
-      {visited.home && <Home hidden={showMenu} booking={booking} phone={phone} telegram={telegram} />}
-      {visited.menu && <PublicMenu hidden={!showMenu} header={header} />}
+      <Home hidden={showMenu} booking={booking} phone={phone} telegram={telegram} />
+      <PublicMenu hidden={!showMenu} header={header} />
       <Footer booking={booking} />
 
       {bookingNotice > 0 && (

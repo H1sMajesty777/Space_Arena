@@ -68,20 +68,32 @@ jobs:
           channel=space-arena-banner-updates
           endpoint="repos/$GITHUB_REPOSITORY/contents/banner-update.json"
           version="$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
-          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$channel" --silent; then
+          read_optional() {
+            local result
+            local error_file="$RUNNER_TEMP/banner-github-error"
+            if result=$(gh api "$@" 2>"$error_file"); then
+              printf '%s' "$result"
+            elif ! grep -Fq '(HTTP 404)' "$error_file"; then
+              cat "$error_file" >&2
+              return 1
+            fi
+          }
+
+          branch=$(read_optional "repos/$GITHUB_REPOSITORY/git/ref/heads/$channel" --jq .ref)
+          if [[ -z "$branch" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$channel" -f sha="$GITHUB_SHA" --silent
           fi
 
-          existing=$(gh api "$endpoint?ref=$channel" 2>/dev/null || true)
+          existing=$(read_optional "$endpoint?ref=$channel")
           extra=()
           if [[ -n "$existing" ]]; then
-            current=$(jq -r '.content' <<< "$existing" | base64 --decode | jq -r '.version')
+            current=$(jq -er '.content' <<< "$existing" | base64 --decode | jq -er '.version')
             latest=$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)
             if [[ "$current" == "$version" || "$latest" != "$version" ]]; then
               echo "Banner $current is already published."
               exit 0
             fi
-            extra=(-f "sha=$(jq -r '.sha' <<< "$existing")")
+            extra=(-f "sha=$(jq -er '.sha' <<< "$existing")")
           fi
 
           tag="banner-$version"

@@ -1,13 +1,18 @@
+import { ZONES } from './zones.js';
+
+const zoneImages = Object.fromEntries(
+  ZONES.flatMap(({ photos }) => [
+    ...photos.map(([id]) => [id, `/assets/zones/${id}.webp`]),
+    [`${photos[0][0]}-thumb`, `/assets/zones/${photos[0][0]}-thumb.webp`],
+  ]),
+);
+
 export const imagePaths = {
   logo: '/assets/logo.png',
   symbol: '/assets/symbol.png',
   priceBg: '/assets/bg.webp',
   priceBgMobile: '/assets/bg-mobile.webp',
-  reception: '/assets/places/reception.jpg',
-  bootcamp: '/assets/places/boot.jpg',
-  lounge: '/assets/places/lounge.jpg',
-  psVip: '/assets/places/psVip.jpg',
-  openSpace: '/assets/places/openSpace.jpg',
+  ...zoneImages,
   caesar: '/assets/dishes/caesar.jpg',
   shawarma: '/assets/dishes/shawarma.jpg',
   hachapuriImeretian: '/assets/dishes/hachapuriImeretian.jpg',

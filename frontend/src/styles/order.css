@@ -1547,3 +1547,34 @@ html:has(.order-app) {
     transition: none !important;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .order-hit-photos.photos-arrived .order-hit-photo {
+    animation: order-photo-arrival .68s cubic-bezier(.19,.8,.25,1) var(--photo-delay,0ms) both;
+  }
+
+  .order-hit-photo:nth-child(even) {
+    --photo-entry-x: 38px;
+  }
+}
+
+@keyframes order-photo-arrival {
+  from {
+    opacity: 0;
+    translate: var(--photo-entry-x,-38px) 38px;
+    rotate: -10deg;
+    scale: .88;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+    rotate: none;
+    scale: 1;
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .order-hit-photo:hover {
+    transform: perspective(680px) rotateX(var(--photo-x,0deg)) rotateY(var(--photo-y,0deg)) scale(1.045);
+  }
+}
