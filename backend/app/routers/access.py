@@ -1,6 +1,7 @@
 """Устройства, временные QR и гостевые cookie. Redis хранит только хэши ключей."""
 import ipaddress
 import hashlib
+import hmac
 import json
 import math
 import secrets
@@ -23,10 +24,39 @@ from ..visits import get_visit, join_visit
 
 router = APIRouter()
 COOKIE = "space_guest"
+QR_TOKEN_SECONDS = 30
+
+# Публикуем индекс ПК и запись для /order вместе, с одним сроком действия.
+GET_OR_CREATE_PC_QR = """
+local current = redis.call('GET', KEYS[1])
+if current then
+    local entry = cjson.decode(current)
+    if redis.call('EXISTS', 'qr:' .. entry.hash) == 1 then
+        return {entry.nonce, entry.expires_at_ms}
+    end
+end
+
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local expires_at_ms = now_ms + tonumber(ARGV[4]) * 1000
+local data = cjson.decode(ARGV[3])
+data.created_at = now_ms / 1000
+redis.call('SET', KEYS[2], cjson.encode(data), 'PXAT', expires_at_ms)
+redis.call('SET', KEYS[1], cjson.encode({
+    nonce = ARGV[1], hash = ARGV[2], expires_at_ms = expires_at_ms
+}), 'PXAT', expires_at_ms)
+return {ARGV[1], expires_at_ms}
+"""
 
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def sign_pc_qr(cache_key: str, nonce: str) -> str:
+    return hmac.new(
+        settings.secret_key.encode(), f"{cache_key}:{nonce}".encode(), hashlib.sha256
+    ).hexdigest()
 
 
 async def rate_limit(key, limit, seconds):
@@ -99,17 +129,38 @@ async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
     table = await db.get(ClubTable, pc.table_id)
     if not table or not table.active:
         raise HTTPException(403, "Стол отключён")
-    await rate_limit("device:" + str(pc.id), 5, 60)
-    token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
-    data = {"table_id": table.id, "table_number": table.number, "pc_id": pc.id,
-            "pc_version": pc.version, "table_version": table.version, "created_at": now.timestamp(), "scan_count": 0}
-    await redis.set("qr:" + digest(token), json.dumps(data), ex=settings.qr_token_seconds)
-    pc.last_seen = now
+    access_version = f"{pc.version}:{table.version}"
+    cache_key = f"pc-qr:{pc.id}:{table.id}:{access_version}"
+    nonce = secrets.token_urlsafe(32)
+    token_hash = digest(sign_pc_qr(cache_key, nonce))
+    data = {
+        "table_id": table.id,
+        "table_number": table.number,
+        "pc_id": pc.id,
+        "pc_version": pc.version,
+        "table_version": table.version,
+        "scan_count": 0,
+    }
+    active_nonce, expires_at_ms = await redis.eval(
+        GET_OR_CREATE_PC_QR,
+        2,
+        cache_key,
+        "qr:" + token_hash,
+        nonce,
+        token_hash,
+        json.dumps(data),
+        QR_TOKEN_SECONDS,
+    )
+    token = sign_pc_qr(cache_key, active_nonce)
+    pc.last_seen = datetime.now(timezone.utc)
     await db.commit()
-    return {"temp_token": token, "table_id": table.id, "access_version": f"{pc.version}:{table.version}",
-            "expires_at": datetime.fromtimestamp(now.timestamp() + settings.qr_token_seconds, timezone.utc).isoformat(),
-            "order_url": settings.public_origin.rstrip("/") + "/order?" + urlencode({"table": table.id, "t": token})}
+    return {
+        "temp_token": token,
+        "table_id": table.id,
+        "access_version": access_version,
+        "expires_at": datetime.fromtimestamp(expires_at_ms / 1000, timezone.utc).isoformat(),
+        "order_url": settings.public_origin.rstrip("/") + "/order?" + urlencode({"table": table.id, "t": token}),
+    }
 
 
 @router.get("/api/pc/status")

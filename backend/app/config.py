@@ -14,7 +14,6 @@ class Settings(BaseSettings):
     uploads_dir: str = "/data/uploads"
     public_origin: str = "http://localhost:8080"
     allow_insecure_local: bool = False
-    qr_token_seconds: int = 1200
     guest_session_seconds: int = 10800
     cors_origins: str = "http://localhost:8080,http://127.0.0.1:8080,http://localhost:5500,http://127.0.0.1:5500"
 
