@@ -53,6 +53,9 @@ OVERLAY_DISCARD_DELAY_SECONDS = 60  # Скрыть баннер и выгруз�
 API_TIMEOUT_SECONDS = 15
 ACCESS_CHECK_INTERVAL_SECONDS = 30
 RETRY_DELAY_SECONDS = 30
+QR_REFRESH_BEFORE_EXPIRY_SECONDS = 60
+MIN_ACCESS_CHECK_DELAY_SECONDS = 1
+MIN_QR_REFRESH_DELAY_SECONDS = 5
 
 # Открытие заказа в развёрнутом окне браузера по умолчанию.
 BROWSER_WINDOW_TIMEOUT_SECONDS = 10
@@ -278,7 +281,7 @@ def update_guest_link(config, current, stop):
                     seconds_until_refresh = refresh_at - time.time()
                     delay = min(
                         ACCESS_CHECK_INTERVAL_SECONDS,
-                        max(0, seconds_until_refresh),
+                        max(MIN_ACCESS_CHECK_DELAY_SECONDS, seconds_until_refresh),
                     )
                     stop.wait(delay)
                     continue
@@ -304,11 +307,11 @@ def update_guest_link(config, current, stop):
                 status="Отсканируйте QR или нажмите на баннер",
             )
             access_version = result.get("access_version")
-            refresh_at = expires_at
+            refresh_at = expires_at - QR_REFRESH_BEFORE_EXPIRY_SECONDS
             seconds_until_refresh = refresh_at - time.time()
             delay = min(
                 ACCESS_CHECK_INTERVAL_SECONDS,
-                max(0, seconds_until_refresh),
+                max(MIN_QR_REFRESH_DELAY_SECONDS, seconds_until_refresh),
             )
         except HTTPError as error:
             refresh_at = 0
