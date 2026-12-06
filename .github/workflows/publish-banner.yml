@@ -1,15 +1,20 @@
-name: Publish desktop banner
+name: Publish desktop banner test
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - codex/banner-update-test
+    paths:
+      - 'banner/**'
+      - '.github/workflows/publish-banner.yml'
 
 concurrency:
-  group: desktop-banner-publication
+  group: desktop-banner-test-publication
   cancel-in-progress: false
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/codex/banner-update-test'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -65,7 +70,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          channel=space-arena-banner-updates
+          channel=space-arena-banner-test-updates
           endpoint="repos/$GITHUB_REPOSITORY/contents/banner-update.json"
           version="$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
           read_optional() {
@@ -96,10 +101,10 @@ jobs:
             extra=(-f "sha=$(jq -er '.sha' <<< "$existing")")
           fi
 
-          tag="banner-$version"
+          tag="banner-test-$version"
           gh release create "$tag" "$RUNNER_TEMP/SpaceArena-Banner.zip" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Desktop banner $version" --notes "Automatic update for the Space Arena desktop banner."
+            --title "Desktop banner test $version" --notes "Isolated test channel for the Space Arena desktop banner."
           gh api "$endpoint" --method PUT --silent -f branch="$channel" \
             -f message="Publish desktop banner $version" \
             -f "content=$(base64 -w0 "$RUNNER_TEMP/banner-update.json")" "${extra[@]}"
