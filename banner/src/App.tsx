@@ -129,7 +129,7 @@ function GuestAccess() {
           )}
         </div>
         <div className="guest-access-text">
-          <strong>МЕНЮ И ЗАКАЗ · ТЕСТ</strong>
+          <strong>МЕНЮ И ЗАКАЗ</strong>
           <span>{guest.order_url ? "Наведите камеру или нажмите на баннер" : guest.status}</span>
         </div>
       </div>
