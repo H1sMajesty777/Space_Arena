@@ -742,7 +742,7 @@
 .admin-tabs {
   border-bottom: 1px solid var(--ln);
 }
-.admin-tabs button,
+.admin-tabs :is(button, a),
 .admin-filters button {
   white-space: nowrap;
   color: var(--mu);
@@ -1342,48 +1342,6 @@
 .table-access-status[data-status='error'] {
   background: #ff68651f;
   color: #ffc0bc;
-}
-.banner-reports {
-  width: min(940px, calc(100% - 24px));
-}
-.banner-reports-tools {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.banner-reports-tools input {
-  width: min(360px, 100%);
-}
-.banner-reports-tools p {
-  margin: 0;
-}
-.banner-reports-scroll {
-  overflow: auto;
-  max-height: 60vh;
-}
-.banner-reports table {
-  width: 100%;
-  min-width: 640px;
-  border-collapse: collapse;
-}
-.banner-reports th,
-.banner-reports td {
-  padding: 9px 10px;
-  border-bottom: 1px solid #ffffff20;
-  overflow-wrap: anywhere;
-  text-align: left;
-  vertical-align: top;
-}
-.banner-reports thead th {
-  position: sticky;
-  top: 0;
-  background: #1c1328;
-}
-.banner-reports small {
-  display: block;
-  margin-top: 3px;
-  color: var(--mu);
-  font-weight: normal;
 }
 .club-app .table-access-settings {
   grid-area: 2 / 2;

@@ -20,6 +20,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import pythoncom
+import pywintypes
 import win32api
 import win32con
 import win32crypt
@@ -29,12 +30,13 @@ import win32process
 import win32ts
 import winerror
 from win32com.shell import shell
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot, qVersion
 from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
-from banner_updates import BannerReport, VERSION as BANNER_VERSION, read_version, watch_updates, write_version
+from banner_updates import BannerReport, RolloutInbox, VERSION as BANNER_VERSION, read_version, watch_updates, write_version
+from diagnostics import Diagnostics, record_event, reset_events
 from watchdog import EXIT_SETUP_REQUIRED
 
 
@@ -138,6 +140,7 @@ class BannerHandler(SimpleHTTPRequestHandler):
             open_order_in_browser(order_url)
         except Exception:
             logging.warning("Could not open the order browser")
+            record_event("browser_error", reason="browser")
             self.send_error(503, "Could not open browser")
             return
         self.send_response(204)
@@ -274,6 +277,7 @@ def enroll_device(root):
     encrypted = win32crypt.CryptProtectData(payload, "Space Arena", None, None, None, 0)
     DEVICE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     DEVICE_SETTINGS_PATH.write_bytes(encrypted)
+    reset_events()
     return config
 
 
@@ -298,14 +302,26 @@ def wait_for_poll_slot(stop):
     return True
 
 
-def update_guest_link(config, current, stop, notify, banner_report):
+def update_guest_link(config, current, stop, notify, banner_report, diagnostics, rollouts):
     """Делает один запрос за проверку, в том числе при смене версии доступа."""
     opener = build_opener(NoRedirect())
     origin = config["origin"]
     headers = {"Authorization": "Device " + config["secret"]}
     access_version = None
+    last_error = None
+
+    def report_error(reason, code=None):
+        nonlocal last_error
+        if last_error != (reason, code):
+            details = {"reason": reason}
+            if code is not None:
+                details["code"] = code
+            record_event("api_error", **details)
+            last_error = (reason, code)
+        diagnostics.update(api_rtt_ms=None)
 
     def publish(order_url, expires_at, status):
+        diagnostics.update(qr_expires_at=int(expires_at) if order_url else None)
         next_link = {"order_url": order_url, "expires_at": expires_at, "status": status}
         if next_link != current:
             current.update(next_link)
@@ -318,6 +334,7 @@ def update_guest_link(config, current, stop, notify, banner_report):
                 return
         except OSError:
             logging.warning("Could not reserve the device API poll slot", exc_info=True)
+            report_error("poll_state")
             publish(None, 0, "Не удалось обновить QR. Повторяем подключение…")
             stop.wait(MIN_API_POLL_INTERVAL_SECONDS)
             continue
@@ -333,11 +350,21 @@ def update_guest_link(config, current, stop, notify, banner_report):
             else:
                 path = "/api/pc/qr-token"
             report = json.dumps(banner_report.snapshot(), separators=(",", ":"))
-            request = Request(origin + path, headers={**headers, "X-Space-Arena-Banner-Report": report})
+            packet, sent = diagnostics.frame()
+            request = Request(origin + path, headers={
+                **headers, "X-Space-Arena-Banner-Report": report, "X-Space-Arena-Agent": packet,
+            })
+            before_request = time.monotonic()
             with opener.open(request, timeout=API_TIMEOUT_SECONDS) as response:
                 result = json.load(response)
+            rollouts.offer(result.get("banner_rollout"))
+            diagnostics.acknowledge(sent, result.get("diagnostics_ack"))
+            diagnostics.update(api_rtt_ms=min(120000, round((time.monotonic() - before_request) * 1000)))
 
             if check_status and "order_url" not in result:
+                if last_error is not None:
+                    record_event("api_restored")
+                    last_error = None
                 if result.get("access_version") != access_version:
                     # Старый сервер отдаёт только версию. QR заберём при следующей проверке.
                     access_version = None
@@ -352,10 +379,14 @@ def update_guest_link(config, current, stop, notify, banner_report):
                 raise ValueError("Unexpected order URL")
 
             # В QR попадёт готовая ссылка API с публичным адресом из PUBLIC_ORIGIN.
+            if last_error is not None:
+                record_event("api_restored")
+                last_error = None
             access_version = result.get("access_version")
             publish(order_url, expires_at, "Отсканируйте QR или нажмите на баннер")
         except HTTPError as error:
             try:
+                report_error("http", error.code)
                 if error.code == 429:
                     retry_after = error.headers.get("Retry-After", "")
                     if retry_after.isdecimal():
@@ -368,7 +399,8 @@ def update_guest_link(config, current, stop, notify, banner_report):
                     publish(None, 0, "Сервис временно недоступен. Повторяем подключение…")
             finally:
                 error.close()
-        except Exception:
+        except Exception as error:
+            report_error("network" if isinstance(error, OSError) else "response")
             access_version = None
             publish(None, 0, "Нет связи с сервером. Повторяем подключение…")
         finally:
@@ -414,6 +446,10 @@ class SessionOverlay(QWebEngineView):
         self.guest_link_changed.connect(self.sync_guest_link, Qt.ConnectionType.QueuedConnection)
         self.banner_update_ready.connect(self.queue_banner, Qt.ConnectionType.QueuedConnection)
         self.loadFinished.connect(self.on_guest_page_loaded)
+        self.page().renderProcessTerminated.connect(self.on_renderer_terminated)
+
+    def on_renderer_terminated(self, _status, exit_code):
+        record_event("renderer_terminated", code=exit_code & 0xFFFFFFFF)
 
     def load_banner(self, version):
         self._loading_banner = version
@@ -454,10 +490,14 @@ class SessionOverlay(QWebEngineView):
                     write_version(BANNER_CACHE, "active", version)
                 except OSError:
                     logging.warning("Could not save the selected banner version", exc_info=True)
+                    record_event("banner_load_error", reason="cache_write", version=version)
+            if version != self._active_banner or self._banner_report.snapshot()["version"] is None:
+                record_event("banner_loaded", version=version or "bundled")
             self._active_banner = version
             self._banner_report.loaded(version)
             self.sync_guest_link()
         elif version:
+            record_event("banner_load_error", reason="page_load", version=version)
             self._banner_report.update(status="load_error")
             try:
                 write_version(BANNER_CACHE, "rejected", version)
@@ -468,12 +508,13 @@ class SessionOverlay(QWebEngineView):
             fallback = self._active_banner if self._active_banner != version else None
             self.load_banner(fallback)
         else:
+            record_event("banner_load_error", reason="page_load", version="bundled")
             self._banner_report.update(version=None, status="load_error")
 
     def watch_session(self, handle):
         try:
             win32ts.WTSRegisterSessionNotification(handle, win32ts.NOTIFY_FOR_THIS_SESSION)
-        except win32ts.error:
+        except (pywintypes.error, SystemError):
             logging.warning("Could not subscribe to Windows session notifications", exc_info=True)
         else:
             self._session_handle = handle
@@ -484,7 +525,7 @@ class SessionOverlay(QWebEngineView):
             self._session_handle = None
             try:
                 win32ts.WTSUnRegisterSessionNotification(handle)
-            except win32ts.error:
+            except (pywintypes.error, SystemError):
                 logging.warning("Could not unsubscribe from Windows session notifications", exc_info=True)
 
     def nativeEvent(self, event_type, message):
@@ -544,7 +585,7 @@ def set_overlay_motion(page, enabled):
     page.runJavaScript(f'document.documentElement.toggleAttribute("data-motion-paused", {paused})')
 
 
-def watch_overlay_visibility(window, handle):
+def watch_overlay_visibility(window, handle, diagnostics):
     page = window.page()
     lifecycle = QWebEnginePage.LifecycleState
     fullscreen_since = None
@@ -565,6 +606,8 @@ def watch_overlay_visibility(window, handle):
             window.reload()
         window.show()
         lower_overlay(handle)
+        diagnostics.update(overlay="visible")
+        record_event("overlay_restored")
 
     def check_fullscreen(apply_update=True):
         nonlocal fullscreen_since, animation_paused
@@ -583,6 +626,7 @@ def watch_overlay_visibility(window, handle):
             if window.isHidden() and not unlock_timer.isActive():
                 restore_overlay()
             elif window.isVisible():
+                diagnostics.update(overlay="visible")
                 if was_paused:
                     set_overlay_motion(page, True)
                 if apply_update and not unlock_timer.isActive():
@@ -596,10 +640,13 @@ def watch_overlay_visibility(window, handle):
         if elapsed >= OVERLAY_SETTLE_DELAY_SECONDS and not animation_paused:
             animation_paused = True
             pause_overlay_animation(page)
+            diagnostics.update(overlay="paused")
         if elapsed >= OVERLAY_DISCARD_DELAY_SECONDS:
             if window.isVisible():
                 window.hide()
                 page.setVisible(False)
+                diagnostics.update(overlay="hidden")
+                record_event("overlay_hidden")
             if page.lifecycleState() != lifecycle.Discarded and not page.isLoading():
                 page.setLifecycleState(lifecycle.Discarded)
         return True
@@ -620,10 +667,12 @@ def watch_overlay_visibility(window, handle):
         nonlocal fullscreen_since, session_locked
         session_locked = is_locked
         if session_locked:
+            diagnostics.update(overlay="locked")
             fullscreen_timer.stop()
             unlock_timer.stop()
         else:
             fullscreen_since = None
+            diagnostics.update(overlay="hidden" if window.isHidden() else "visible")
             unlock_timer.start()
             fullscreen_timer.start()
 
@@ -652,7 +701,12 @@ def run():
         return EXIT_SETUP_REQUIRED
 
     stop = threading.Event()
+    rollouts = RolloutInbox()
     banner_report = BannerReport()
+    diagnostics = Diagnostics(qVersion())
+    diagnostics.update(banner_rollout_supported=True)
+    record_event("agent_started")
+    diagnostics.cache_info(BANNER_CACHE, BANNER_VERSION)
     current = {"order_url": None, "expires_at": 0, "status": "Подключаемся…"}
     BannerHandler.current = current
     handler = partial(BannerHandler, directory=str(BANNER_DIRECTORY))
@@ -660,33 +714,39 @@ def run():
     server = ThreadingHTTPServer((BANNER_BIND_HOST, 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
+    def stop_workers():
+        stop.set()
+        rollouts.wake()
+
     try:
         app = QApplication([])
         app.setApplicationName(BANNER_WINDOW_TITLE)
         app.setApplicationDisplayName(BANNER_WINDOW_TITLE)
+        geometry = app.primaryScreen().geometry()
+        diagnostics.update(screen_width=geometry.width(), screen_height=geometry.height(), overlay="visible")
         window = create_overlay(f"http://{BANNER_BIND_HOST}:{server.server_port}", current, banner_report)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        window.destroyed.connect(lambda: stop.set())
+        window.destroyed.connect(stop_workers)
         window.destroyed.connect(app.quit)
         window.show()
         handle = int(window.winId())
         lower_overlay(handle)
 
         app.aboutToQuit.connect(window.unwatch_session)
-        watch_overlay_visibility(window, handle)
+        watch_overlay_visibility(window, handle, diagnostics)
         threading.Thread(
             target=update_guest_link,
-            args=(config, current, stop, window.guest_link_changed.emit, banner_report),
+            args=(config, current, stop, window.guest_link_changed.emit, banner_report, diagnostics, rollouts),
             daemon=True,
         ).start()
         threading.Thread(
             target=watch_updates,
-            args=(BANNER_CACHE, stop, window.banner_update_ready.emit, banner_report),
+            args=(BANNER_CACHE, stop, window.banner_update_ready.emit, banner_report, diagnostics, rollouts),
             daemon=True,
         ).start()
         return app.exec()
     finally:
-        stop.set()
+        stop_workers()
         server.shutdown()
         server.server_close()
 

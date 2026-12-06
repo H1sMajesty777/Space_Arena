@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, func, text
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -13,6 +13,7 @@ class AdminUser(Base):
     username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    role: Mapped[str] = mapped_column(String(12), default="admin", server_default="admin")
 
 
 class MenuItem(Base):
@@ -85,6 +86,31 @@ class ClubPC(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     banner_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    agent_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class AgentEvent(Base):
+    __tablename__ = "agent_events"
+    __table_args__ = (
+        UniqueConstraint("pc_id", "event_key"),
+        Index("ix_agent_events_pc_recent", "pc_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    pc_id: Mapped[int] = mapped_column(ForeignKey("pcs.id", ondelete="CASCADE"))
+    event_key: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    details: Mapped[dict] = mapped_column(JSON)
+
+
+class AgentHour(Base):
+    __tablename__ = "agent_hours"
+    pc_id: Mapped[int] = mapped_column(ForeignKey("pcs.id", ondelete="CASCADE"), primary_key=True)
+    bucket: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True, index=True)
+    polls: Mapped[int] = mapped_column(Integer)
+    qr_issued: Mapped[int] = mapped_column(Integer)
 
 
 class GuestVisit(Base):

@@ -1,0 +1,83 @@
+.admin-app {
+  --admin-panel: linear-gradient(145deg, #261739eb, #130c23f5 75%);
+  --admin-field: #1b122a;
+  --admin-table-head: #241735;
+  --admin-hover: #8b2bff19;
+  --admin-border: color-mix(in srgb, var(--p2) 28%, transparent);
+  --admin-positive: #c5f975;
+  --admin-negative: #ffabae;
+  --admin-warning: #ffcf95;
+  --admin-radius: 18px;
+}
+
+:root[data-theme='winter'] .admin-app {
+  --admin-panel: var(--winter-glass);
+  --admin-field: #191b34;
+  --admin-table-head: #20233c;
+  --admin-border: var(--winter-line);
+}
+
+.admin-app .admin-workspace {
+  width: 100%;
+  min-width: 0;
+  scroll-margin-top: 85px;
+}
+
+.admin-app .admin-workspace:focus {
+  outline: none;
+}
+
+.admin-app .login-layout h1 {
+  font-size: clamp(21px, 3.8vw, 46px);
+  overflow-wrap: anywhere;
+}
+
+.admin-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.admin-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.admin-app .admin-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 14px;
+  border: 1px solid var(--admin-border);
+  border-radius: 24px;
+  background: var(--admin-field);
+  color: var(--p2);
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.admin-app .admin-button:hover:not(:disabled) {
+  border-color: var(--p2);
+  background: #8b2bff30;
+  color: var(--ice);
+}
+
+.admin-notice {
+  padding: 12px 16px;
+  border: 1px solid #ffabae50;
+  border-radius: 12px;
+  background: #35172c;
+  color: var(--admin-negative);
+  overflow-wrap: anywhere;
+}
+
+.admin-workspace > .admin-notice {
+  margin-bottom: 16px;
+}

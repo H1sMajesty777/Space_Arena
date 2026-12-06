@@ -16,8 +16,42 @@ async function burst(path, count, options) {
   await Promise.all(Array.from({length:Math.min(batchSize,count-offset)}, () => call(path,options)));
  }
 }
-const login = await (await call('/api/admin/login',{method:'POST',body:{username:env.ADMIN_USERNAME,password:env.ADMIN_PASSWORD}})).json();
+const adminCredentials = {username:env.ADMIN_USERNAME,password:env.ADMIN_PASSWORD};
+// Repeated incorrect credentials must not prevent the next correct login.
+await Promise.all(Array.from({length:11},()=>call('/api/admin/login',{
+ method:'POST',body:{...adminCredentials,password:randomBytes(24).toString('hex')},expected:401,
+})));
+const adminLogin = await call('/api/admin/login',{method:'POST',body:adminCredentials});
+const login = await adminLogin.json();
+assert.equal(login.role,'admin');
 const admin = {Authorization:`Bearer ${login.access_token}`};
+const adminCookie = adminLogin.headers.getSetCookie().find(cookie=>cookie.startsWith('space_admin_session='));
+assert.ok(adminCookie?.includes('Path=/api/admin'));
+await call('/api/bar/login',{method:'POST',body:adminCredentials,expected:401});
+await call('/api/admin/agents',{expected:401});
+await call('/api/admin/agents/banner-rollout',{method:'POST',expected:401});
+let bar;
+let barCookie;
+const barCredentials = {username:process.env.BAR_USERNAME || env.BAR_USERNAME,password:process.env.BAR_PASSWORD || env.BAR_PASSWORD};
+if (barCredentials.username && barCredentials.password) {
+ await call('/api/admin/login',{method:'POST',body:barCredentials,expected:401});
+ const barResponse = await call('/api/bar/login',{method:'POST',body:barCredentials});
+ const barLogin = await barResponse.json();
+ assert.equal(barLogin.role,'bar');
+ barCookie = barResponse.headers.getSetCookie().find(cookie=>cookie.startsWith('space_bar_session='));
+ assert.ok(barCookie?.includes('Path=/api/bar'));
+ bar = {Authorization:`Bearer ${barLogin.access_token}`};
+ await call('/api/admin/orders',{headers:bar});
+ for (const route of ['/api/admin/agents','/api/admin/agents/history','/api/admin/agents/events']) {
+  await call(route,{headers:bar,expected:403});
+ }
+ await call('/api/admin/agents/banner-rollout',{method:'POST',headers:bar,expected:403});
+ const cookieValue = cookie=>cookie.split(';',1)[0].split('=')[1];
+ await call('/api/admin/refresh',{method:'POST',headers:{Cookie:`space_admin_session=${cookieValue(barCookie)}`},expected:401});
+ await call('/api/bar/refresh',{method:'POST',headers:{Cookie:`space_bar_session=${cookieValue(adminCookie)}`},expected:401});
+ const restored = await (await call('/api/bar/refresh',{method:'POST',headers:{Cookie:barCookie.split(';',1)[0]}})).json();
+ assert.equal(restored.role,'bar');
+}
 const existing = await (await call('/api/admin/access',{headers:admin})).json();
 const numbers = Array.from({length:500},(_,i)=>i+1).filter(n=>!existing.tables.some(t=>t.number===n));
 const batchNumbers = numbers.splice(-3);
@@ -84,8 +118,48 @@ await call('/api/pc/status',{headers:{
 }});
 const restartedReport = await bannerFor(codes[0].pc_id);
 assert.deepEqual(restartedReport,{...installedReport,reported_at:restartedReport.reported_at});
+if (bar) {
+ const barAccess = await (await call('/api/admin/access',{headers:bar})).json();
+ assert.equal(barAccess.pcs.find(pc=>pc.id===codes[0].pc_id).banner_report,null);
+ await call('/api/bar/logout',{method:'POST',headers:{Cookie:barCookie.split(';',1)[0]},expected:204});
+ await call('/api/admin/orders',{headers:bar,expected:401});
+ const restoredAdmin = await (await call('/api/admin/refresh',{method:'POST',headers:{Cookie:adminCookie.split(';',1)[0]}})).json();
+ assert.equal(restoredAdmin.role,'admin');
+}
+const eventId = randomBytes(16).toString('hex');
+const diagnostics = {
+ protocol:1, snapshot:{version:'1.1.0',python:'3.14.10',qt:'6.12.0',windows_build:26100,
+  started_at:Math.floor(Date.now()/1000)-30,uptime_seconds:30,overlay:'hidden',api_rtt_ms:24},
+ events:[{id:eventId,at:Math.floor(Date.now()/1000),kind:'watchdog_restart',code:3221225477}],
+};
+const sendDiagnostics = async frame => (await (await call('/api/pc/status',{headers:{
+ ...bulkHeaders,'X-Space-Arena-Agent':JSON.stringify(frame),
+}})).json()).diagnostics_ack;
+assert.deepEqual(await sendDiagnostics(diagnostics),[eventId]);
+assert.deepEqual(await sendDiagnostics(diagnostics),[eventId]);
+assert.equal(await sendDiagnostics({...diagnostics,events:[{...diagnostics.events[0],message:'unsupported'}]}),undefined);
+await call('/api/pc/status',{headers:{Authorization:'Device invalid','X-Space-Arena-Agent':JSON.stringify(diagnostics)},expected:403});
+const agentList = await (await call('/api/admin/agents',{headers:admin})).json();
+const recorded = agentList.devices.find(pc=>pc.id===codes[0].pc_id);
+assert.equal(recorded.connection,'online');
+assert.equal(recorded.runtime.version,diagnostics.snapshot.version);
+assert.equal(recorded.runtime.api_rtt_ms,24);
+assert.ok(recorded.first_seen && recorded.last_seen);
+const history = await (await call(`/api/admin/agents/history?pc_id=${recorded.id}&days=1`,{headers:admin})).json();
+assert.equal(history.event_counts.watchdog_restart,1);
+assert.equal(history.interval,'hour');
+assert.ok(history.polls >= 301 && history.qr_issued >= 121);
+const journal = await (await call(`/api/admin/agents/events?pc_id=${recorded.id}&severity=error`,{headers:admin})).json();
+assert.equal(journal.events.length,1);
+assert.equal(journal.events[0].details.code,diagnostics.events[0].code);
+const recentEvent = await (await call(`/api/admin/agents/events?pc_id=${recorded.id}&limit=1`,{headers:admin})).json();
+assert.equal(recentEvent.events[0].kind,'watchdog_restart');
+const olderEvents = await (await call(`/api/admin/agents/events?pc_id=${recorded.id}&before=${recentEvent.next_before}`,{headers:admin})).json();
+assert.equal(olderEvents.events[0].kind,'device_enrolled');
 await call(`/api/admin/pcs/${codes[0].pc_id}/rotate`,{method:'POST',headers:admin});
 assert.equal(await bannerFor(codes[0].pc_id),null);
+const afterRotation = await (await call('/api/admin/agents',{headers:admin})).json();
+assert.equal(afterRotation.devices.find(pc=>pc.id===recorded.id).runtime,null);
 
 async function device(number, existingTable) {
  const table = existingTable || await (await call('/api/admin/tables',{method:'POST',headers:admin,body:{number}})).json();
@@ -314,4 +388,4 @@ await call(`/api/admin/pcs/${b.pc.id}/rotate`,{method:'POST',headers:admin});
 await call('/api/pc/qr-token',{headers:b.headers,expected:403});
 const logs = execFileSync('docker',['compose','-p','spacearenafrontendcheck','-f','docker-compose.yml','-f','docker-compose.preview.yml','logs','api','web'],{encoding:'utf8'});
 assert.ok(!logs.includes(a.headers.Authorization.slice(7)) && !logs.includes(a.token.temp_token));
-console.log('PASS: banner reports, repeated QR issuance and scans, rotating QR, shared visits, cart concurrency, floor map, manual flags, concurrent settlement, visit reset, opening hours, and order snapshots');
+console.log('PASS: separate staff sessions, administrator diagnostics, device event deduplication, banner reports, repeated QR issuance and scans, rotating QR, shared visits, cart concurrency, floor map, manual flags, concurrent settlement, visit reset, opening hours, and order snapshots');

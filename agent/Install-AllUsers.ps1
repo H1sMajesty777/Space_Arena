@@ -23,7 +23,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'SpaceArena\Agent'
 $null = [IO.Directory]::CreateDirectory($destination)
-foreach ($name in 'agent.py','banner_updates.py','watchdog.py','WatchdogHost.ps1','Launch.ps1','requirements.txt','Stop.bat','banner') {
+foreach ($name in 'agent.py','banner_updates.py','diagnostics.py','watchdog.py','WatchdogHost.ps1','Launch.ps1','requirements.txt','Stop.bat','banner') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $destination -Recurse -Force
 }
 

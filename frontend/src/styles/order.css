@@ -2,6 +2,11 @@
 html:has(.order-app) {
   --order-header-height: 70px;
   scroll-padding-top: calc(var(--order-header-height) + env(safe-area-inset-top, 0px));
+  scrollbar-width: none;
+}
+
+html:has(.order-app)::-webkit-scrollbar {
+  display: none;
 }
 
 .order-app {

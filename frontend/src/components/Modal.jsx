@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 
 // Нативный dialog удерживает фокус, поддерживает Escape и клавиатуру.
 export function Modal({ title, onClose, children, className = '' }) {
   const reference = useRef(null);
   const heading = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = reference.current;
     dialog.showModal();
     return () => dialog.close();

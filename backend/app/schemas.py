@@ -28,6 +28,8 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    username: str
+    role: Literal["admin", "bar"]
 
 
 class MenuItemCreate(BaseModel):

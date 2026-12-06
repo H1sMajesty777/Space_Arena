@@ -1,163 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { request } from '../api/client';
+import { useCallback, useRef, useState } from 'react';
 import { OrdersBoard } from '../components/admin/OrdersBoard';
 import { Catalog } from '../components/admin/Catalog';
 import { ItemEditor } from '../components/admin/ItemEditor';
 import { TableAccess } from '../components/admin/TableAccess';
 import { ClubMap } from '../components/admin/ClubMap';
-import { SiteBrand } from '../components/SiteBrand';
+import { StaffHeader, StaffPanel } from '../components/StaffPanel';
 import { usePolling } from '../hooks/usePolling';
 import { useOrderSound } from '../hooks/useOrderSound';
 import { BAR_REFRESH_MS } from '../config/orders';
 
-/* ---------- 1. Авторизация ---------- */
 export function BarPage() {
-  const token = useRef(sessionStorage.getItem('space_bar_token') || '');
-  const renewing = useRef(null);
-  const signingOut = useRef(false);
-  const [signedIn, setSignedIn] = useState(Boolean(token.current));
-  const [restoring, setRestoring] = useState(!token.current);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const clearSession = useCallback(() => {
-    sessionStorage.removeItem('space_bar_token');
-    token.current = '';
-    setSignedIn(false);
-  }, []);
-
-  const renew = useCallback(() => {
-    renewing.current ??= request('/api/admin/refresh', { method: 'POST' })
-      .then(({ access_token }) => {
-        sessionStorage.removeItem('space_bar_token');
-        token.current = access_token;
-        setSignedIn(true);
-      })
-      .catch((issue) => {
-        if (issue.status === 401) clearSession();
-        throw issue;
-      })
-      .finally(() => {
-        renewing.current = null;
-      });
-    return renewing.current;
-  }, [clearSession]);
-
-  const restore = useCallback(async () => {
-    setRestoring(true);
-    setError('');
-    try {
-      await renew();
-    } catch (issue) {
-      if (issue.status !== 401) setError(issue.message);
-    } finally {
-      setRestoring(false);
-    }
-  }, [renew]);
-
-  useEffect(() => {
-    if (!token.current) restore();
-  }, [restore]);
-
-  const api = useCallback(
-    async (path, options) => {
-      if (signingOut.current) throw new Error('Идёт выход из панели бара');
-      const previous = token.current;
-      try {
-        return await request(path, { ...options, token: previous });
-      } catch (issue) {
-        if (issue.status !== 401 || signingOut.current) throw issue;
-        if (!token.current || previous === token.current) await renew();
-        return request(path, { ...options, token: token.current });
-      }
-    },
-    [renew],
-  );
-
-  async function logout() {
-    if (signingOut.current) return;
-    signingOut.current = true;
-    try {
-      await renewing.current?.catch(() => {});
-      await request('/api/admin/logout', { method: 'POST' });
-      clearSession();
-      setError('');
-    } finally {
-      signingOut.current = false;
-    }
-  }
-
-  async function login(event) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    setBusy(true);
-    setError('');
-    try {
-      const result = await request('/api/admin/login', {
-        method: 'POST',
-        body: { username: fields.get('username'), password: fields.get('password') },
-      });
-      sessionStorage.removeItem('space_bar_token');
-      token.current = result.access_token;
-      setSignedIn(true);
-    } catch (issue) {
-      setError(issue.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (restoring)
-    return (
-      <main className="w admin-main" role="status">
-        Восстанавливаем сессию бара…
-      </main>
-    );
-
-  return signedIn ? (
-    <Dashboard api={api} logout={logout} />
-  ) : (
-    <main className="login-layout w">
-      <section>
-        <SiteBrand className="login-logo" src="/assets/logo.png" alt="SPACE ARENA" />
-        <p className="eb">ПАНЕЛЬ БАРА</p>
-        <h1>
-          Всё под
-          <br />
-          <span className="gr">контролем.</span>
-        </h1>
-        <p className="muted">Заказы, фотографии, меню и стоп-лист.</p>
-      </section>
-      <form className="club-form login-form gl" onSubmit={login}>
-        <h2>Вход для команды</h2>
-        <label>
-          Логин
-          <input name="username" autoComplete="username" required />
-        </label>
-        <label>
-          Пароль
-          <input name="password" type="password" autoComplete="current-password" required />
-        </label>
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        {error && (
-          <button type="button" className="quiet-button" onClick={restore}>
-            Восстановить сессию
-          </button>
-        )}
-        <button className="btn" disabled={busy}>
-          {busy ? 'Входим…' : 'Войти в бар'}
-        </button>
-      </form>
-    </main>
-  );
+  return <StaffPanel role="bar">{(session) => <Dashboard {...session} />}</StaffPanel>;
 }
 
-/* ---------- 2. Рабочий экран бармена ---------- */
-function Dashboard({ api, logout }) {
+function Dashboard({ api, logout, username }) {
   const [view, setView] = useState('orders');
   const [menuOpened, setMenuOpened] = useState(false);
   const [tablesOpened, setTablesOpened] = useState(false);
@@ -176,6 +32,12 @@ function Dashboard({ api, logout }) {
   const knownOrders = useRef(null);
   const { notify, toggleSound, soundState } = useOrderSound();
   const newCount = orders.filter((order) => order.status === 'new').length;
+  const tabs = [
+    ['orders', 'Заказы'],
+    ['floor', 'Карта клуба'],
+    ['menu', 'Меню и стоп-лист'],
+    ['tables', 'Столики · QR'],
+  ];
 
   const refreshOrders = useCallback(async () => {
     const attempt = ++ordersAttempt.current;
@@ -237,18 +99,11 @@ function Dashboard({ api, logout }) {
 
   return (
     <>
-      <header className="hd">
-        <div className="w hi club-header">
-          <SiteBrand className="club-logo" src="/assets/logo.png" alt="SPACE ARENA" />
-          <span className="table-indicator">Панель бара</span>
-          <button
-            className="quiet-button"
-            onClick={() => logout().catch((issue) => setError(issue.message))}
-          >
-            Выйти
-          </button>
-        </div>
-      </header>
+      <StaffHeader
+        title="Панель бара"
+        username={username}
+        onLogout={() => logout().catch((issue) => setError(issue.message))}
+      />
       <main className={view === 'tables' ? 'w admin-main admin-main--tables' : 'w admin-main'}>
         <div hidden={view === 'tables'}>
           <div className="admin-heading">
@@ -295,12 +150,7 @@ function Dashboard({ api, logout }) {
           </div>
         </div>
         <nav className="admin-tabs" aria-label="Разделы панели">
-          {[
-            ['orders', 'Заказы'],
-            ['floor', 'Карта клуба'],
-            ['menu', 'Меню и стоп-лист'],
-            ['tables', 'Столики · QR'],
-          ].map(([value, label]) => (
+          {tabs.map(([value, label]) => (
             <button
               key={value}
               type="button"

@@ -9,7 +9,7 @@ from ..database import get_db
 from ..kitchen import kitchen_is_open
 from ..models import MenuItem
 from ..schemas import AvailabilityUpdate, GuestMenuItemOut, MenuItemCreate, MenuItemOut, MenuItemUpdate
-from ..security import require_admin
+from ..security import require_staff
 from .access import require_guest
 
 router = APIRouter()
@@ -66,12 +66,12 @@ async def save_item(item: MenuItem, db: AsyncSession) -> MenuItem:
     return item
 
 
-@router.get("/api/admin/menu", response_model=list[MenuItemOut], dependencies=[Depends(require_admin)])
+@router.get("/api/admin/menu", response_model=list[MenuItemOut], dependencies=[Depends(require_staff)])
 async def admin_menu(db: AsyncSession = Depends(get_db)):
     return await catalog_items(db)
 
 
-@router.post("/api/admin/menu", response_model=MenuItemOut, status_code=201, dependencies=[Depends(require_admin)])
+@router.post("/api/admin/menu", response_model=MenuItemOut, status_code=201, dependencies=[Depends(require_staff)])
 async def create_menu_item(payload: MenuItemCreate, db: AsyncSession = Depends(get_db)):
     if payload.is_hit and not payload.image_url:
         raise HTTPException(422, "Добавьте фото, чтобы отметить позицию как хит")
@@ -80,7 +80,7 @@ async def create_menu_item(payload: MenuItemCreate, db: AsyncSession = Depends(g
     return await save_item(item, db)
 
 
-@router.patch("/api/admin/menu/{item_id}", response_model=MenuItemOut, dependencies=[Depends(require_admin)])
+@router.patch("/api/admin/menu/{item_id}", response_model=MenuItemOut, dependencies=[Depends(require_staff)])
 async def update_menu_item(item_id: int, payload: MenuItemUpdate, db: AsyncSession = Depends(get_db)):
     item = await get_item_for_update(item_id, db)
     changes = payload.model_dump(exclude_unset=True)
@@ -95,14 +95,14 @@ async def update_menu_item(item_id: int, payload: MenuItemUpdate, db: AsyncSessi
     return await save_item(item, db)
 
 
-@router.patch("/api/admin/menu/{item_id}/availability", response_model=MenuItemOut, dependencies=[Depends(require_admin)])
+@router.patch("/api/admin/menu/{item_id}/availability", response_model=MenuItemOut, dependencies=[Depends(require_staff)])
 async def set_availability(item_id: int, payload: AvailabilityUpdate, db: AsyncSession = Depends(get_db)):
     item = await get_item_for_update(item_id, db)
     item.is_available = payload.is_available
     return await save_item(item, db)
 
 
-@router.delete("/api/admin/menu/{item_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin)])
+@router.delete("/api/admin/menu/{item_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_staff)])
 async def delete_menu_item(item_id: int, db: AsyncSession = Depends(get_db)):
     item = await get_item_for_update(item_id, db)
     item.is_archived = True

@@ -10,9 +10,9 @@ from pillow_heif import register_heif_opener
 from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
-from ..security import require_admin
+from ..security import require_staff
 
-router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_staff)])
 register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 24_000_000
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024

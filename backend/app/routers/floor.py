@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import get_db
 from ..models import ClubTable, GuestVisit, Order, OrderItem
 from ..schemas import OrderOut
-from ..security import require_admin
+from ..security import require_staff
 
-router = APIRouter(prefix="/api/admin/floor", dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/api/admin/floor", dependencies=[Depends(require_staff)])
 TableNumber = Annotated[int, Path(ge=1, le=500)]
 
 

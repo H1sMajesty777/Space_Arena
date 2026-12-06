@@ -11,6 +11,8 @@ import win32event
 import win32job
 import win32process
 
+from diagnostics import record_event
+
 
 EXIT_SETUP_REQUIRED = 78
 DISABLED = Path(os.environ["LOCALAPPDATA"]) / "SpaceArena" / "banner-disabled"
@@ -62,6 +64,7 @@ def supervise(configure=False):
                     return EXIT_SETUP_REQUIRED
                 if exit_code is None:
                     return
+                record_event("watchdog_restart", code=exit_code & 0xFFFFFFFF)
                 command = command[:2]
                 time.sleep(2)
         finally:

@@ -9,7 +9,7 @@ from ..database import get_db
 from ..kitchen import KITCHEN_CLOSES, KITCHEN_OPENS, KITCHEN_TIME_ZONE_LABEL, kitchen_is_open
 from ..models import ClubTable, MenuItem, Order, OrderItem
 from ..schemas import OrderCreate, OrderLineCreate, OrderOut, OrderStatusUpdate
-from ..security import require_admin
+from ..security import require_staff
 from ..visits import check_cart_revision, get_visit
 from .access import check_origin, rate_limit, require_guest, validate_place
 
@@ -137,7 +137,7 @@ async def create_order(
 
 # Панель бара
 
-@router.get("/api/admin/orders", response_model=list[OrderOut], dependencies=[Depends(require_admin)])
+@router.get("/api/admin/orders", response_model=list[OrderOut], dependencies=[Depends(require_staff)])
 async def list_orders(
     status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=100, ge=1, le=MAX_HISTORY_RESULTS),
@@ -148,14 +148,14 @@ async def list_orders(
         query = query.where(Order.status == status_filter)
     return (await db.scalars(query)).all()
 
-@router.get("/api/admin/orders/{order_id}", response_model=OrderOut, dependencies=[Depends(require_admin)])
+@router.get("/api/admin/orders/{order_id}", response_model=OrderOut, dependencies=[Depends(require_staff)])
 async def get_order(order_id: int, db: AsyncSession = Depends(get_db)):
     order = await db.scalar(select(Order).options(selectinload(Order.items)).where(Order.id == order_id))
     if order is None:
         raise HTTPException(404, "Заказ не найден")
     return order
 
-@router.patch("/api/admin/orders/{order_id}/status", response_model=OrderOut, dependencies=[Depends(require_admin)])
+@router.patch("/api/admin/orders/{order_id}/status", response_model=OrderOut, dependencies=[Depends(require_staff)])
 async def update_order_status(
     order_id: int, payload: OrderStatusUpdate, db: AsyncSession = Depends(get_db)
 ):

@@ -13,7 +13,7 @@ import time
 import zipfile
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
-from threading import Lock
+from threading import Condition, Lock
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -23,6 +23,8 @@ REPOSITORY = "H1sMajesty777/Space_Arena"
 CHANNEL_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/space-arena-banner-updates/banner-update.json"
 RELEASE_URL = f"https://github.com/{REPOSITORY}/releases/download"
 VERSION = re.compile(r"[0-9]{1,20}-[0-9]{1,6}")
+SHA256 = re.compile(r"[a-f0-9]{64}")
+ROLLOUT_ID = re.compile(r"[a-f0-9]{32}")
 DOWNLOAD_HOSTS = {
     "raw.githubusercontent.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
 }
@@ -57,6 +59,37 @@ class BannerReport:
     def snapshot(self):
         with self._lock:
             return self._data.copy()
+
+
+class RolloutInbox:
+    def __init__(self):
+        self._changed = Condition()
+        self._last_id = None
+        self._pending = None
+
+    def offer(self, command):
+        if not isinstance(command, dict) or command.get("protocol") != 1:
+            return
+        rollout_id, version, digest = (command.get(key) for key in ("id", "version", "sha256"))
+        if not all(isinstance(value, str) and pattern.fullmatch(value) for value, pattern in (
+            (rollout_id, ROLLOUT_ID), (version, VERSION), (digest, SHA256),
+        )):
+            return
+        with self._changed:
+            if rollout_id != self._last_id:
+                self._last_id = rollout_id
+                self._pending = rollout_id, version, digest
+                self._changed.notify()
+
+    def wait(self, stop, timeout):
+        with self._changed:
+            self._changed.wait_for(lambda: stop.is_set() or self._pending is not None, timeout)
+            pending, self._pending = self._pending, None
+            return pending
+
+    def wake(self):
+        with self._changed:
+            self._changed.notify_all()
 
 
 class GitHubRedirects(HTTPRedirectHandler):
@@ -139,7 +172,7 @@ def published_release(opener, stop):
     digest = manifest.get("sha256")
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise ValueError("Invalid banner version")
-    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+    if not isinstance(digest, str) or not SHA256.fullmatch(digest):
         raise ValueError("Invalid banner checksum")
     return version, digest
 
@@ -158,29 +191,49 @@ def stage_update(cache, opener, stop, version, digest):
             staged.rename(destination)
 
 
-def watch_updates(cache, stop, on_ready, report):
+def initial_delay(stamp):
+    delay = random.uniform(30, 180)
+    try:
+        age = max(0, time.time() - stamp.stat().st_mtime)
+    except OSError:
+        return delay
+    return max(delay, CHECK_INTERVAL - age)
+
+
+def watch_updates(cache, stop, on_ready, report, diagnostics, rollouts):
+    from diagnostics import record_event
+
     opener = build_opener(GitHubRedirects())
     stamp = cache / "last-check"
     offered = None
-    if stop.wait(random.uniform(30, 180)):
-        return
+    delay = initial_delay(stamp)
     while not stop.is_set():
+        command = rollouts.wait(stop, delay)
+        if stop.is_set():
+            return
+        delay = CHECK_INTERVAL
         failure = "check_error"
+        report.update(checked_at=int(time.time()), status="checking")
+        if command:
+            rollout_id, version, digest = command
+            report.update(available=version)
+            diagnostics.update(banner_rollout_id=rollout_id)
         try:
             cache.mkdir(parents=True, exist_ok=True)
-            if stamp.exists():
-                age = max(0, time.time() - stamp.stat().st_mtime)
-                if stop.wait(max(0, CHECK_INTERVAL - age)):
-                    return
             stamp.touch()
-            report.update(checked_at=int(time.time()), status="checking")
-            version, digest = published_release(opener, stop)
+            record_event("update_check")
+            if not command:
+                version, digest = published_release(opener, stop)
             report.update(available=version)
             active = read_version(cache)
+            rejected = read_version(cache, "rejected")
             if active and version_parts(active) >= version_parts(version):
                 loaded = report.snapshot()["version"]
                 report.update(status="current" if loaded == active else "waiting")
-            elif version == read_version(cache, "rejected"):
+                record_event("update_current", version=version)
+            elif offered and offered != rejected and version_parts(offered) > version_parts(version):
+                report.update(available=offered, status="pending")
+            elif version == rejected:
                 report.update(status="load_error")
             else:
                 failure = "download_error"
@@ -191,6 +244,8 @@ def watch_updates(cache, stop, on_ready, report):
                     for directory in cache.iterdir():
                         if VERSION.fullmatch(directory.name) and directory.is_dir() and directory.name not in keep:
                             shutil.rmtree(directory, ignore_errors=True)
+                    diagnostics.cache_info(cache, VERSION)
+                    record_event("update_staged", version=version)
                     offered = version
                     on_ready(version)
         except HTTPError as error:
@@ -198,12 +253,13 @@ def watch_updates(cache, stop, on_ready, report):
             if not stop.is_set():
                 if failure == "check_error" and error.code == 404:
                     report.update(status="no_release", available=None)
+                    record_event("update_none")
                 else:
                     report.update(status=failure)
+                    record_event("update_error", reason=failure, code=error.code)
                     logging.warning("Could not check or install the banner update", exc_info=True)
         except (OSError, ValueError, RuntimeError, HTTPException, zipfile.BadZipFile):
             if not stop.is_set():
                 report.update(status=failure)
+                record_event("update_error", reason=failure)
                 logging.warning("Could not check or install the banner update", exc_info=True)
-        if stop.wait(CHECK_INTERVAL):
-            return

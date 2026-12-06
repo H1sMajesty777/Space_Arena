@@ -2,6 +2,16 @@ import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { readThemeScript, themeScriptPath } from './theme-config.mjs';
 
+function redirectLegacyStaffPages({ middlewares }) {
+  middlewares.use((request, response, next) => {
+    const url = request.url ?? '';
+    const canonical = url.replace(/^\/(bar|admin)\.html(?=\?|$)/, '/$1');
+    if (canonical === url) return next();
+    response.writeHead(308, { Location: canonical });
+    response.end();
+  });
+}
+
 function serveSelectedTheme({ middlewares }) {
   middlewares.use(async (request, response, next) => {
     if (request.url?.split('?')[0] !== themeScriptPath) return next();
@@ -19,6 +29,11 @@ function serveSelectedTheme({ middlewares }) {
 export default defineConfig({
   plugins: [
     {
+      name: 'space-arena-staff-routes',
+      configureServer: redirectLegacyStaffPages,
+      configurePreviewServer: redirectLegacyStaffPages,
+    },
+    {
       name: 'space-arena-theme',
       configureServer: serveSelectedTheme,
       configurePreviewServer: serveSelectedTheme,
@@ -33,6 +48,7 @@ export default defineConfig({
         index: resolve(import.meta.dirname, 'index.html'),
         order: resolve(import.meta.dirname, 'order.html'),
         bar: resolve(import.meta.dirname, 'bar.html'),
+        admin: resolve(import.meta.dirname, 'admin.html'),
       },
     },
   },

@@ -344,12 +344,12 @@ h1 {
 }
 
 .gr {
-  background: linear-gradient(100deg,#fff,var(--p2),var(--pk),#fff);
+  background: linear-gradient(100deg,#fff 5%,var(--p2) 33.333%,var(--pk) 66.667%,#fff 95%);
   background-size: 250% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: sm 6s linear infinite;
+  animation: title-shimmer 4s linear infinite;
 }
 
 .ch {
@@ -1407,9 +1407,10 @@ h1.gr {
   }
 }
 
-@keyframes sm {
+@keyframes title-shimmer {
   to {
-    background-position: -250% 0;
+    /* With a 250%-wide background, this shifts by exactly one tile. */
+    background-position: calc(-500% / 3) 0;
   }
 }
 

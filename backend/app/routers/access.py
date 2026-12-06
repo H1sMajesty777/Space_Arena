@@ -11,16 +11,18 @@ from urllib.parse import urlencode, urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, RedirectResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
 from ..cache import redis
+from ..agent_monitoring import AGENT_HEADER, diagnostics_frame, store_poll, server_event
+from ..banner_rollouts import latest_rollout
 from ..config import settings
 from ..database import get_db
 from ..models import ClubTable, ClubPC, Order
-from ..security import require_admin
+from ..security import require_staff
 from ..visits import get_visit, join_visit
 
 router = APIRouter()
@@ -124,8 +126,14 @@ class BannerReportInput(BaseModel):
     ]
 
 
-async def record_device_poll(pc, request, db, now):
-    values = {"last_seen": now}
+async def record_device_poll(pc, request, db, now, *, qr_issued=False):
+    values = {
+        "last_seen": func.greatest(ClubPC.last_seen, now),
+        "first_seen": func.coalesce(ClubPC.first_seen, ClubPC.last_seen, now),
+    }
+    frame = diagnostics_frame(request.headers.get(AGENT_HEADER, ""))
+    if frame:
+        values["agent_snapshot"] = {**frame.snapshot.model_dump(), "reported_at": now.isoformat()}
     raw = request.headers.get("x-space-arena-banner-report", "")
     if 0 < len(raw) <= 512:
         try:
@@ -149,10 +157,20 @@ async def record_device_poll(pc, request, db, now):
                     previous.get("version_seen_at") if previous.get("version") == report["version"] else reported_at
                 )
             values["banner_report"] = report
-    await db.execute(
-        update(ClubPC).where(ClubPC.id == pc.id, ClubPC.secret_hash == pc.secret_hash).values(**values)
+    matched = await db.scalar(
+        update(ClubPC).where(ClubPC.id == pc.id, ClubPC.secret_hash == pc.secret_hash,
+                            ClubPC.version == pc.version).values(**values).returning(ClubPC.id)
     )
+    ack = await store_poll(db, pc.id, now, qr_issued, frame) if matched else []
     await db.commit()
+    if not frame:
+        return {}
+    result = {"diagnostics_ack": ack}
+    if matched and frame.snapshot.banner_rollout_supported:
+        rollout = await latest_rollout()
+        if rollout:
+            result["banner_rollout"] = rollout.model_dump(mode="json")
+    return result
 
 
 @router.get("/api/pc/qr-token")
@@ -160,7 +178,7 @@ async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
     pc, table = await require_device_access(request, db, missing_secret_status=401)
     now = datetime.now(timezone.utc)
     result = await issue_device_qr(pc, table, now)
-    await record_device_poll(pc, request, db, now)
+    result.update(await record_device_poll(pc, request, db, now, qr_issued=True))
     return result
 
 
@@ -172,7 +190,7 @@ async def device_status(request: Request, qr_version: str | None = None, db: Asy
     result = {"active": True, "access_version": access_version}
     if qr_version is not None and qr_version != access_version:
         result.update(await issue_device_qr(pc, table, now))
-    await record_device_poll(pc, request, db, now)
+    result.update(await record_device_poll(pc, request, db, now, qr_issued="order_url" in result))
     return result
 
 
@@ -256,16 +274,17 @@ class ActiveInput(BaseModel):
     active: bool
 
 
-@router.get("/api/admin/access", dependencies=[Depends(require_admin)])
-async def list_access(db: AsyncSession = Depends(get_db)):
+@router.get("/api/admin/access")
+async def list_access(db: AsyncSession = Depends(get_db), user=Depends(require_staff)):
     tables = (await db.scalars(select(ClubTable).order_by(ClubTable.number))).all()
     pcs = (await db.scalars(select(ClubPC).order_by(ClubPC.id))).all()
     return {"tables": [{"id": t.id, "number": t.number, "active": t.active} for t in tables],
             "pcs": [{"id": p.id, "name": p.name, "table_id": p.table_id, "active": p.active,
-                     "last_seen": p.last_seen, "banner_report": p.banner_report} for p in pcs]}
+                     "last_seen": p.last_seen, "banner_report": p.banner_report if user.role == "admin" else None}
+                    for p in pcs]}
 
 
-@router.post("/api/admin/tables", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/tables", dependencies=[Depends(require_staff)])
 async def create_table(payload: TableInput, db: AsyncSession = Depends(get_db)):
     table = ClubTable(number=payload.number)
     db.add(table)
@@ -277,7 +296,7 @@ async def create_table(payload: TableInput, db: AsyncSession = Depends(get_db)):
     return {"id": table.id, "number": table.number}
 
 
-@router.post("/api/admin/tables/setup", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/tables/setup", dependencies=[Depends(require_staff)])
 async def setup_tables(payload: TableSetupInput, db: AsyncSession = Depends(get_db)):
     names = {place.number: place.pc_name for place in payload.places}
     numbers = sorted(names)
@@ -318,7 +337,7 @@ def new_pc(table_id, name):
     return ClubPC(name=name, table_id=table_id, secret_hash=digest(secrets.token_urlsafe(48)))
 
 
-@router.post("/api/admin/pcs", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/pcs", dependencies=[Depends(require_staff)])
 async def create_pc(payload: PCInput, db: AsyncSession = Depends(get_db)):
     if not await db.get(ClubTable, payload.table_id, with_for_update=True):
         raise HTTPException(404, "Стол не найден")
@@ -330,7 +349,7 @@ async def create_pc(payload: PCInput, db: AsyncSession = Depends(get_db)):
     return {"id": pc.id, **code}
 
 
-@router.patch("/api/admin/{kind}/{identifier}/active", dependencies=[Depends(require_admin)])
+@router.patch("/api/admin/{kind}/{identifier}/active", dependencies=[Depends(require_staff)])
 async def set_active(kind: str, identifier: int, payload: ActiveInput, db: AsyncSession = Depends(get_db)):
     model = {"tables": ClubTable, "pcs": ClubPC}.get(kind)
     if not model:
@@ -340,12 +359,14 @@ async def set_active(kind: str, identifier: int, payload: ActiveInput, db: Async
         raise HTTPException(404)
     if record.active != payload.active:
         record.version += 1
+        if kind == "pcs":
+            server_event(db, record.id, "device_enabled" if payload.active else "device_disabled")
     record.active = payload.active
     await db.commit()
     return {"active": record.active}
 
 
-@router.post("/api/admin/pcs/{identifier}/rotate", dependencies=[Depends(require_admin)])
+@router.post("/api/admin/pcs/{identifier}/rotate", dependencies=[Depends(require_staff)])
 async def rotate(identifier: int, db: AsyncSession = Depends(get_db)):
     pc = await db.get(ClubPC, identifier, with_for_update=True)
     if not pc:
@@ -353,8 +374,10 @@ async def rotate(identifier: int, db: AsyncSession = Depends(get_db)):
     secret = secrets.token_urlsafe(48)
     pc.secret_hash = digest(secret)
     pc.banner_report = None
+    pc.agent_snapshot = None
     pc.last_seen = None
     pc.version += 1
+    server_event(db, pc.id, "key_rotated")
     [code] = await issue_enrollments([pc])
     await db.commit()
     return code
@@ -400,5 +423,6 @@ async def enroll(payload: EnrollmentInput, request: Request, db: AsyncSession = 
         raise HTTPException(403, "Подключение отменено")
     secret = secrets.token_urlsafe(48)
     pc.secret_hash = digest(secret)
+    server_event(db, pc.id, "device_enrolled")
     await db.commit()
     return {"device_secret": secret}

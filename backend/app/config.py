@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     secret_key: str
     admin_username: str = "admin"
     admin_password: str
+    bar_username: str = ""
+    bar_password: str = ""
     access_token_minutes: int = 60
     admin_session_seconds: int = 604800
     uploads_dir: str = "/data/uploads"

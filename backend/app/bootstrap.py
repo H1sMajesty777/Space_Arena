@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .club_settings import CLUB_SETTINGS
@@ -23,6 +23,9 @@ async def initialize_database():
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ",
         "ALTER TABLE tables ADD COLUMN IF NOT EXISTS bar_flagged BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE pcs ADD COLUMN IF NOT EXISTS banner_report JSON",
+        "ALTER TABLE pcs ADD COLUMN IF NOT EXISTS first_seen TIMESTAMPTZ",
+        "ALTER TABLE pcs ADD COLUMN IF NOT EXISTS agent_snapshot JSON",
+        "ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS role VARCHAR(12) NOT NULL DEFAULT 'admin'",
         "CREATE INDEX IF NOT EXISTS ix_orders_open_table ON orders (table_id) WHERE paid_at IS NULL AND status <> 'cancelled'",
         "CREATE INDEX IF NOT EXISTS ix_orders_session_id ON orders(session_id)",
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS visit_id VARCHAR(64) REFERENCES guest_visits(id)",
@@ -85,12 +88,7 @@ async def initialize_database():
         ))
 
     async with SessionLocal() as session:
-        admin = await session.scalar(select(AdminUser).where(AdminUser.username == settings.admin_username))
-        if admin is None:
-            session.add(AdminUser(
-                username=settings.admin_username,
-                password_hash=password_hash.hash(settings.admin_password),
-            ))
+        await configure_staff(session)
 
         existing = (await session.scalars(select(MenuItem))).all()
         if not existing:
@@ -106,3 +104,25 @@ async def initialize_database():
                     if item.category == "Меню":
                         item.category = sample["category"]
         await session.commit()
+
+
+async def configure_staff(session):
+    await session.execute(update(AdminUser).where(
+        AdminUser.role == "bar", AdminUser.username != settings.bar_username,
+    ).values(is_active=False))
+    accounts = [(settings.admin_username, settings.admin_password, "admin")]
+    if settings.bar_username and settings.bar_password and settings.bar_username != settings.admin_username:
+        accounts.append((settings.bar_username, settings.bar_password, "bar"))
+    else:
+        await session.execute(update(AdminUser).where(AdminUser.role == "bar").values(is_active=False))
+
+    for username, password, role in accounts:
+        user = await session.scalar(select(AdminUser).where(AdminUser.username == username))
+        if user is None:
+            session.add(AdminUser(username=username, password_hash=password_hash.hash(password), role=role))
+        elif role == "bar" or user.role != role:
+            # A change of role or staff credentials replaces the previous account secret.
+            if user.role != role or not password_hash.verify(password, user.password_hash):
+                user.password_hash = password_hash.hash(password)
+            user.role = role
+            user.is_active = True

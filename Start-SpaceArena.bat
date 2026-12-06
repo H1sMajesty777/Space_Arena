@@ -9,5 +9,5 @@ if errorlevel 1 (
     exit /b 1
 )
 start "" "http://localhost:8080/"
-start "" "http://localhost:8080/bar.html"
+start "" "http://localhost:8080/bar"
 popd
