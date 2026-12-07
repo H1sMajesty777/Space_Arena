@@ -1,6 +1,8 @@
 """Bounded device diagnostics carried by the existing authenticated heartbeat."""
 
 import asyncio
+import hashlib
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -18,6 +20,8 @@ from .banner_rollouts import ROLLOUT_ID
 RETENTION_DAYS = 30
 OFFLINE_SECONDS = 120
 AGENT_HEADER = "x-space-arena-agent"
+RESTART_LOG_WINDOW_SECONDS = 30
+REPEATED_STARTUP_EVENTS = {"agent_started", "update_check", "update_current", "banner_loaded"}
 ERROR_EVENTS = frozenset({"api_error", "update_error", "banner_load_error", "browser_error", "renderer_terminated", "watchdog_restart"})
 DeviceEventKind = Literal[
     "agent_started", "watchdog_restart", "api_error", "api_restored", "update_check",
@@ -75,6 +79,14 @@ def diagnostics_frame(raw: str) -> DiagnosticsFrame | None:
         return None
 
 
+def journal_key(event: DeviceEvent, details: dict) -> str:
+    if event.kind not in REPEATED_STARTUP_EVENTS and not (event.kind == "watchdog_restart" and event.code == 0):
+        return event.id
+    # Keep one representative entry per PC, event type, details and 30-second window.
+    signature = json.dumps([event.at // RESTART_LOG_WINDOW_SECONDS, event.kind, details], sort_keys=True)
+    return hashlib.blake2b(signature.encode(), digest_size=16).hexdigest()
+
+
 async def store_poll(db, pc_id, now, qr_issued, frame):
     bucket = now.replace(minute=0, second=0, microsecond=0)
     await db.execute(insert(AgentHour).values(pc_id=pc_id, bucket=bucket, polls=1, qr_issued=int(qr_issued))
@@ -87,10 +99,11 @@ async def store_poll(db, pc_id, now, qr_issued, frame):
 
     rows = []
     for event in frame.events:
+        details = event.model_dump(include={"reason", "version", "code"}, exclude_none=True)
         rows.append({
-            "pc_id": pc_id, "event_key": event.id, "kind": event.kind,
+            "pc_id": pc_id, "event_key": journal_key(event, details), "kind": event.kind,
             "occurred_at": datetime.fromtimestamp(event.at, timezone.utc), "received_at": now,
-            "details": event.model_dump(include={"reason", "version", "code"}, exclude_none=True),
+            "details": details,
         })
     await db.execute(insert(AgentEvent).values(rows).on_conflict_do_nothing(
         index_elements=[AgentEvent.pc_id, AgentEvent.event_key],

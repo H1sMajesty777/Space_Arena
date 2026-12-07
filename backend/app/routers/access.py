@@ -1,6 +1,8 @@
 """Устройства, временные QR и гостевые cookie. Redis хранит только хэши ключей."""
+import base64
 import ipaddress
 import hashlib
+import hmac
 import json
 import math
 import secrets
@@ -28,6 +30,27 @@ from ..visits import get_visit, join_visit
 router = APIRouter()
 COOKIE = "space_guest"
 ENROLLMENT_SECONDS = 600
+STARTUP_QR_REUSE_SECONDS = 30
+
+GET_OR_CREATE_STARTUP_QR = """
+local cached = redis.call('GET', KEYS[1])
+if cached then
+    local entry = cjson.decode(cached)
+    if redis.call('EXISTS', 'qr:' .. entry.hash) == 1 then
+        return {entry.nonce, entry.expires_at_ms, 0}
+    end
+end
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local expires_at_ms = now_ms + tonumber(ARGV[4]) * 1000
+local data = cjson.decode(ARGV[3])
+data.created_at = now_ms / 1000
+redis.call('SET', KEYS[2], cjson.encode(data), 'PXAT', expires_at_ms)
+redis.call('SET', KEYS[1], cjson.encode({
+    nonce = ARGV[1], hash = ARGV[2], expires_at_ms = expires_at_ms
+}), 'PXAT', math.min(expires_at_ms, now_ms + tonumber(ARGV[5]) * 1000))
+return {ARGV[1], expires_at_ms, 1}
+"""
 
 
 def digest(value):
@@ -98,23 +121,49 @@ async def require_device_access(request, db, *, missing_secret_status=403):
         raise HTTPException(missing_secret_status, "Нужен секрет устройства")
 
     secret_hash = digest(auth[7:])
-    pc = await db.scalar(select(ClubPC).where(ClubPC.secret_hash == secret_hash))
-    if not pc or not pc.active:
+    result = await db.execute(select(ClubPC, ClubTable).outerjoin(ClubTable, ClubTable.id == ClubPC.table_id)
+                              .where(ClubPC.secret_hash == secret_hash))
+    row = result.one_or_none()
+    if row is None or not row[0].active:
         raise HTTPException(403, "Компьютер отключён или секрет заменён")
-    table = await db.get(ClubTable, pc.table_id)
+    pc, table = row
     if not table or not table.active:
         raise HTTPException(403, "Стол отключён")
     return pc, table
 
 
-async def issue_device_qr(pc, table, now):
-    token = secrets.token_urlsafe(32)
+def sign_startup_qr(cache_key, nonce):
+    signature = hmac.new(settings.secret_key.encode(), f"{cache_key}:{nonce}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii")
+
+
+async def issue_device_qr(pc, table, now, *, startup_reuse=False):
+    access_version = f"{pc.version}:{table.version}"
     data = {"table_id": table.id, "table_number": table.number, "pc_id": pc.id,
             "pc_version": pc.version, "table_version": table.version, "created_at": now.timestamp(), "scan_count": 0}
-    await redis.set("qr:" + digest(token), json.dumps(data), ex=settings.qr_token_seconds)
-    return {"temp_token": token, "table_id": table.id, "access_version": f"{pc.version}:{table.version}",
-            "expires_at": datetime.fromtimestamp(now.timestamp() + settings.qr_token_seconds, timezone.utc).isoformat(),
-            "order_url": settings.public_origin.rstrip("/") + "/order?" + urlencode({"table": table.id, "t": token})}
+    if startup_reuse:
+        # A change of device secret or access version starts a fresh cache window.
+        identity = sign_startup_qr("startup-qr-index", f"{pc.id}:{table.id}:{access_version}:{pc.secret_hash}")
+        cache_key = f"startup-qr:{identity}"
+        nonce = secrets.token_urlsafe(32)
+        token_hash = digest(sign_startup_qr(cache_key, nonce))
+        active_nonce, expires_ms, issued = await redis.eval(
+            GET_OR_CREATE_STARTUP_QR, 2, cache_key, "qr:" + token_hash,
+            nonce, token_hash, json.dumps(data), settings.qr_token_seconds, STARTUP_QR_REUSE_SECONDS,
+        )
+        token = sign_startup_qr(cache_key, active_nonce)
+        expires_at = datetime.fromtimestamp(expires_ms / 1000, timezone.utc)
+    else:
+        token = secrets.token_urlsafe(32)
+        await redis.set("qr:" + digest(token), json.dumps(data), ex=settings.qr_token_seconds)
+        expires_at = now + timedelta(seconds=settings.qr_token_seconds)
+        issued = True
+    result = {
+        "temp_token": token, "table_id": table.id, "access_version": access_version,
+        "expires_at": expires_at.isoformat(),
+        "order_url": settings.public_origin.rstrip("/") + "/order?" + urlencode({"table": table.id, "t": token}),
+    }
+    return result, bool(issued)
 
 
 class BannerReportInput(BaseModel):
@@ -126,12 +175,11 @@ class BannerReportInput(BaseModel):
     ]
 
 
-async def record_device_poll(pc, request, db, now, *, qr_issued=False):
+async def record_device_poll(pc, request, db, now, frame, *, qr_issued=False):
     values = {
         "last_seen": func.greatest(ClubPC.last_seen, now),
         "first_seen": func.coalesce(ClubPC.first_seen, ClubPC.last_seen, now),
     }
-    frame = diagnostics_frame(request.headers.get(AGENT_HEADER, ""))
     if frame:
         values["agent_snapshot"] = {**frame.snapshot.model_dump(), "reported_at": now.isoformat()}
     raw = request.headers.get("x-space-arena-banner-report", "")
@@ -177,8 +225,10 @@ async def record_device_poll(pc, request, db, now, *, qr_issued=False):
 async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
     pc, table = await require_device_access(request, db, missing_secret_status=401)
     now = datetime.now(timezone.utc)
-    result = await issue_device_qr(pc, table, now)
-    result.update(await record_device_poll(pc, request, db, now, qr_issued=True))
+    frame = diagnostics_frame(request.headers.get(AGENT_HEADER, ""))
+    startup = frame is not None and frame.snapshot.uptime_seconds < STARTUP_QR_REUSE_SECONDS
+    result, issued = await issue_device_qr(pc, table, now, startup_reuse=startup)
+    result.update(await record_device_poll(pc, request, db, now, frame, qr_issued=issued))
     return result
 
 
@@ -186,11 +236,14 @@ async def pc_token(request: Request, db: AsyncSession = Depends(get_db)):
 async def device_status(request: Request, qr_version: str | None = None, db: AsyncSession = Depends(get_db)):
     pc, table = await require_device_access(request, db)
     now = datetime.now(timezone.utc)
+    frame = diagnostics_frame(request.headers.get(AGENT_HEADER, ""))
     access_version = f"{pc.version}:{table.version}"
     result = {"active": True, "access_version": access_version}
+    issued = False
     if qr_version is not None and qr_version != access_version:
-        result.update(await issue_device_qr(pc, table, now))
-    result.update(await record_device_poll(pc, request, db, now, qr_issued="order_url" in result))
+        qr, issued = await issue_device_qr(pc, table, now)
+        result.update(qr)
+    result.update(await record_device_poll(pc, request, db, now, frame, qr_issued=issued))
     return result
 
 

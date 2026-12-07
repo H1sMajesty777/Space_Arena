@@ -156,6 +156,30 @@ const recentEvent = await (await call(`/api/admin/agents/events?pc_id=${recorded
 assert.equal(recentEvent.events[0].kind,'watchdog_restart');
 const olderEvents = await (await call(`/api/admin/agents/events?pc_id=${recorded.id}&before=${recentEvent.next_before}`,{headers:admin})).json();
 assert.equal(olderEvents.events[0].kind,'device_enrolled');
+const startupHeaders = {...bulkHeaders,'X-Space-Arena-Agent':JSON.stringify({
+ ...diagnostics,snapshot:{...diagnostics.snapshot,uptime_seconds:0},events:[],
+})};
+const burstQrs = await Promise.all(Array.from({length:8},async()=>(await (await call('/api/pc/qr-token',{headers:startupHeaders})).json())));
+assert.equal(new Set(burstQrs.map(qr=>qr.temp_token)).size,1);
+assert.equal(new Set(burstQrs.map(qr=>qr.expires_at)).size,1);
+const afterBurst = await (await call(`/api/admin/agents/history?pc_id=${recorded.id}&days=1`,{headers:admin})).json();
+assert.equal(afterBurst.qr_issued,history.qr_issued+1);
+assert.equal(afterBurst.polls,history.polls+8);
+const startupQr = burstQrs[0];
+const toggleTestPC = active => call(`/api/admin/pcs/${recorded.id}/active`,{method:'PATCH',headers:admin,body:{active}});
+await toggleTestPC(false);
+await call('/api/pc/qr-token',{headers:startupHeaders,expected:403});
+await call(new URL(startupQr.order_url).pathname+new URL(startupQr.order_url).search,{expected:403});
+await toggleTestPC(true);
+const newStartupQr = await (await call('/api/pc/qr-token',{headers:startupHeaders})).json();
+assert.notEqual(newStartupQr.temp_token,startupQr.temp_token);
+await call(new URL(startupQr.order_url).pathname+new URL(startupQr.order_url).search,{expected:403});
+const fixedEventTime = Math.floor(Date.now()/30000)*30;
+const restartEvents = Array.from({length:5},()=>({id:randomBytes(16).toString('hex'),at:fixedEventTime,kind:'watchdog_restart',code:0}));
+assert.deepEqual(await sendDiagnostics({...diagnostics,events:restartEvents}),restartEvents.map(event=>event.id));
+const afterNoise = await (await call(`/api/admin/agents/events?pc_id=${recorded.id}&severity=error`,{headers:admin})).json();
+assert.equal(afterNoise.events.filter(event=>event.kind==='watchdog_restart' && event.details.code===0).length,1);
+assert.equal(afterNoise.events.filter(event=>event.kind==='watchdog_restart' && event.details.code!==0).length,1);
 await call(`/api/admin/pcs/${codes[0].pc_id}/rotate`,{method:'POST',headers:admin});
 assert.equal(await bannerFor(codes[0].pc_id),null);
 const afterRotation = await (await call('/api/admin/agents',{headers:admin})).json();
@@ -388,4 +412,4 @@ await call(`/api/admin/pcs/${b.pc.id}/rotate`,{method:'POST',headers:admin});
 await call('/api/pc/qr-token',{headers:b.headers,expected:403});
 const logs = execFileSync('docker',['compose','-p','spacearenafrontendcheck','-f','docker-compose.yml','-f','docker-compose.preview.yml','logs','api','web'],{encoding:'utf8'});
 assert.ok(!logs.includes(a.headers.Authorization.slice(7)) && !logs.includes(a.token.temp_token));
-console.log('PASS: separate staff sessions, administrator diagnostics, device event deduplication, banner reports, repeated QR issuance and scans, rotating QR, shared visits, cart concurrency, floor map, manual flags, concurrent settlement, visit reset, opening hours, and order snapshots');
+console.log('PASS: separate staff sessions, administrator diagnostics, startup QR reuse and revocation, restart log coalescing, banner reports, repeated QR issuance and scans, rotating QR, shared visits, cart concurrency, floor map, manual flags, concurrent settlement, visit reset, opening hours, and order snapshots');
