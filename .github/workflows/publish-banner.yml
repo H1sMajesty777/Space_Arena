@@ -2,6 +2,14 @@ name: Publish desktop banner
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "automatic for scheduled agent updates, admin to wait for the rollout button"
+        type: choice
+        options:
+          - automatic
+          - admin
+        default: automatic
 
 concurrency:
   group: desktop-banner-publication
@@ -64,8 +72,12 @@ jobs:
       - name: Publish the release and advance the update channel
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_CHANNEL: ${{ inputs.channel }}
         run: |
           channel=space-arena-banner-updates
+          if [[ "$PUBLISH_CHANNEL" == admin ]]; then
+            channel=space-arena-banner-prepared
+          fi
           endpoint="repos/$GITHUB_REPOSITORY/contents/banner-update.json"
           version="$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
           read_optional() {

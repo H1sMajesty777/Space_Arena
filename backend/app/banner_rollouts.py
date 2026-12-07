@@ -20,8 +20,9 @@ BUILD_VERSION = r"^[0-9]{1,20}-[0-9]{1,6}$"
 ROLLOUT_ID = r"^[a-f0-9]{32}$"
 MANIFEST_URL = (
     "https://api.github.com/repos/H1sMajesty777/Space_Arena/contents/"
-    "banner-update.json?ref=space-arena-banner-updates"
+    "banner-update.json?ref={}"
 )
+MANIFEST_BRANCHES = ("space-arena-banner-prepared", "space-arena-banner-updates")
 
 
 class PublishedBuild(BaseModel):
@@ -44,8 +45,8 @@ def version_parts(version):
     return tuple(map(int, version.split("-")))
 
 
-def published_build():
-    request = Request(MANIFEST_URL, headers={
+def read_build(branch):
+    request = Request(MANIFEST_URL.format(branch), headers={
         "Accept": "application/vnd.github.raw+json",
         "User-Agent": "SpaceArenaBannerRollout/1",
     })
@@ -55,7 +56,7 @@ def published_build():
     except HTTPError as error:
         error.close()
         if error.code == 404:
-            raise HTTPException(409, "В рабочем канале ещё нет сборки. Опубликуйте баннер в GitHub Actions.") from error
+            return None
         raise HTTPException(503, "GitHub временно не отвечает. Повторите попытку позже.") from error
     except (URLError, OSError, HTTPProtocolError) as error:
         raise HTTPException(503, "Не удалось связаться с GitHub. Повторите попытку позже.") from error
@@ -65,6 +66,13 @@ def published_build():
         return PublishedBuild.model_validate_json(data)
     except (ValidationError, ValueError) as error:
         raise HTTPException(502, "GitHub вернул некорректные данные о сборке баннера.") from error
+
+
+def published_build():
+    builds = [build for branch in MANIFEST_BRANCHES if (build := read_build(branch))]
+    if not builds:
+        raise HTTPException(409, "Нет подготовленной сборки. Опубликуйте баннер в GitHub Actions.")
+    return max(builds, key=lambda build: version_parts(build.version))
 
 
 def decode_rollout(raw):
