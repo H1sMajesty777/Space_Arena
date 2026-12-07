@@ -96,12 +96,12 @@ try {
 
     $stamp = Join-Path $environment 'spacearena-requirements.sha256'
     $hash = (Get-FileHash -LiteralPath $requirements).Hash
-    if (-not $UserEnvironment -or -not [IO.File]::Exists($stamp) -or [IO.File]::ReadAllText($stamp) -ne $hash) {
+    if ($InstallAutostart -or $Configure -or -not [IO.File]::Exists($stamp) -or [IO.File]::ReadAllText($stamp) -ne $hash) {
         & $environmentPython -m pip install --disable-pip-version-check -r $requirements
         if ($LASTEXITCODE -ne 0) {
             throw 'Could not install the Space Arena dependencies.'
         }
-        if ($UserEnvironment) { [IO.File]::WriteAllText($stamp, $hash) }
+        [IO.File]::WriteAllText($stamp, $hash)
     }
     if ($InstallAutostart) {
         & (Join-Path $PSScriptRoot 'Autostart.ps1')

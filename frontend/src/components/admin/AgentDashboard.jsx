@@ -672,7 +672,7 @@ export function AgentDashboard({ api, section, children }) {
   const [rolloutPending, setRolloutPending] = useState(false);
   const [rolloutError, setRolloutError] = useState('');
   const [lastSubmittedRollout, setLastSubmittedRollout] = useState(null);
-  const inventory = useAgentData(api, root, revision, 30_000);
+  const inventory = useAgentData(api, root, revision, section === 'overview' ? 5_000 : 30_000);
   const devices = inventory.data?.devices ?? [];
   const selected = devices.find((device) => device.id === openPc);
   const scope = devices.find((device) => String(device.id) === reportPc);

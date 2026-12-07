@@ -55,7 +55,9 @@ OVERLAY_DISCARD_DELAY_SECONDS = 60  # Скрыть баннер и выгруз�
 
 # Связь с сервером и обновление QR. Срок действия ссылки задаёт сервер.
 API_TIMEOUT_SECONDS = 15
-MIN_API_POLL_INTERVAL_SECONDS = 30
+POLL_TIMEOUT_SECONDS = 5
+API_POLL_INTERVAL_SECONDS = 30
+FIRST_RECONNECT_DELAY_SECONDS = 2
 QR_REFRESH_BEFORE_EXPIRY_SECONDS = 60
 
 # Открытие заказа в развёрнутом окне браузера по умолчанию.
@@ -65,7 +67,6 @@ BROWSER_WINDOW_CHECK_INTERVAL_SECONDS = 0.1
 
 # Служебные пути и идентификаторы Windows.
 DEVICE_SETTINGS_PATH = Path(os.environ["LOCALAPPDATA"]) / "SpaceArena" / "device.bin"
-POLL_STAMP_PATH = DEVICE_SETTINGS_PATH.with_name("last-api-poll")
 BANNER_DIRECTORY = Path(__file__).resolve().parent / "banner"
 BANNER_CACHE = DEVICE_SETTINGS_PATH.with_name("banner-updates")
 BANNER_UPDATE_PREFIX = "/_banner/"
@@ -281,27 +282,6 @@ def enroll_device(root):
     return config
 
 
-def wait_for_poll_slot(stop):
-    """Резервирует попытку до отправки, чтобы перезапуск не сбрасывал интервал."""
-    delay = 0
-    try:
-        last_poll = int(POLL_STAMP_PATH.read_text(encoding="ascii"))
-        elapsed = (time.monotonic_ns() - last_poll) / 1_000_000_000
-        # После перезагрузки Windows значение монотонных часов может стать меньше.
-        delay = max(0, MIN_API_POLL_INTERVAL_SECONDS - max(0, elapsed))
-    except FileNotFoundError:
-        pass
-    except ValueError:
-        delay = MIN_API_POLL_INTERVAL_SECONDS
-    if stop.wait(delay):
-        return False
-
-    pending_stamp = POLL_STAMP_PATH.with_suffix(".tmp")
-    pending_stamp.write_text(str(time.monotonic_ns()), encoding="ascii")
-    pending_stamp.replace(POLL_STAMP_PATH)
-    return True
-
-
 def update_guest_link(config, current, stop, notify, banner_report, diagnostics, rollouts):
     """Делает один запрос за проверку, в том числе при смене версии доступа."""
     opener = build_opener(NoRedirect())
@@ -309,6 +289,7 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
     headers = {"Authorization": "Device " + config["secret"]}
     access_version = None
     last_error = None
+    reconnect_delay = FIRST_RECONNECT_DELAY_SECONDS
 
     def report_error(reason, code=None):
         nonlocal last_error
@@ -329,17 +310,8 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
                 notify()
 
     while not stop.is_set():
-        try:
-            if not wait_for_poll_slot(stop):
-                return
-        except OSError:
-            logging.warning("Could not reserve the device API poll slot", exc_info=True)
-            report_error("poll_state")
-            publish(None, 0, "Не удалось обновить QR. Повторяем подключение…")
-            stop.wait(MIN_API_POLL_INTERVAL_SECONDS)
-            continue
-
-        delay = MIN_API_POLL_INTERVAL_SECONDS
+        delay = API_POLL_INTERVAL_SECONDS
+        reconnect = False
         try:
             check_status = (
                 access_version is not None
@@ -355,13 +327,14 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
                 **headers, "X-Space-Arena-Banner-Report": report, "X-Space-Arena-Agent": packet,
             })
             before_request = time.monotonic()
-            with opener.open(request, timeout=API_TIMEOUT_SECONDS) as response:
+            with opener.open(request, timeout=POLL_TIMEOUT_SECONDS) as response:
                 result = json.load(response)
             rollouts.offer(result.get("banner_rollout"))
             diagnostics.acknowledge(sent, result.get("diagnostics_ack"))
             diagnostics.update(api_rtt_ms=min(120000, round((time.monotonic() - before_request) * 1000)))
 
             if check_status and "order_url" not in result:
+                reconnect_delay = FIRST_RECONNECT_DELAY_SECONDS
                 if last_error is not None:
                     record_event("api_restored")
                     last_error = None
@@ -379,6 +352,7 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
                 raise ValueError("Unexpected order URL")
 
             # В QR попадёт готовая ссылка API с публичным адресом из PUBLIC_ORIGIN.
+            reconnect_delay = FIRST_RECONNECT_DELAY_SECONDS
             if last_error is not None:
                 record_event("api_restored")
                 last_error = None
@@ -396,14 +370,19 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
                 if error.code in (401, 403):
                     publish(None, 0, "Компьютер отключён. Обратитесь к сотруднику клуба.")
                 else:
+                    reconnect = error.code == 408 or 500 <= error.code < 600
                     publish(None, 0, "Сервис временно недоступен. Повторяем подключение…")
             finally:
                 error.close()
         except Exception as error:
-            report_error("network" if isinstance(error, OSError) else "response")
+            reconnect = isinstance(error, OSError)
+            report_error("network" if reconnect else "response")
             access_version = None
             publish(None, 0, "Нет связи с сервером. Повторяем подключение…")
         finally:
+            if reconnect:
+                delay = reconnect_delay
+                reconnect_delay = min(API_POLL_INTERVAL_SECONDS, reconnect_delay * 2)
             stop.wait(delay)
 
 
@@ -713,12 +692,22 @@ def run():
     # Порт 0 позволяет Windows выбрать свободный порт при каждом запуске.
     server = ThreadingHTTPServer((BANNER_BIND_HOST, 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    window = None
+
+    def notify_guest_link():
+        if window is not None and not stop.is_set():
+            window.guest_link_changed.emit()
 
     def stop_workers():
         stop.set()
         rollouts.wake()
 
     try:
+        threading.Thread(
+            target=update_guest_link,
+            args=(config, current, stop, notify_guest_link, banner_report, diagnostics, rollouts),
+            daemon=True,
+        ).start()
         app = QApplication([])
         app.setApplicationName(BANNER_WINDOW_TITLE)
         app.setApplicationDisplayName(BANNER_WINDOW_TITLE)
@@ -734,11 +723,6 @@ def run():
 
         app.aboutToQuit.connect(window.unwatch_session)
         watch_overlay_visibility(window, handle, diagnostics)
-        threading.Thread(
-            target=update_guest_link,
-            args=(config, current, stop, window.guest_link_changed.emit, banner_report, diagnostics, rollouts),
-            daemon=True,
-        ).start()
         threading.Thread(
             target=watch_updates,
             args=(BANNER_CACHE, stop, window.banner_update_ready.emit, banner_report, diagnostics, rollouts),
