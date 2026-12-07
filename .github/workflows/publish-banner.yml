@@ -1,7 +1,12 @@
-name: Publish desktop banner
+name: Prepare winter desktop banner
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - codex/winter-banner-pilot
+    paths:
+      - 'banner/**'
+      - '.github/workflows/publish-banner.yml'
 
 concurrency:
   group: desktop-banner-publication
@@ -9,7 +14,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/codex/winter-banner-pilot'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -61,11 +66,11 @@ jobs:
               "sha256": hashlib.sha256(data).hexdigest(),
           }) + "\n", encoding="ascii")
           PY
-      - name: Publish the release and advance the update channel
+      - name: Publish the winter release for administrator rollout
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          channel=space-arena-banner-updates
+          channel=space-arena-banner-prepared
           endpoint="repos/$GITHUB_REPOSITORY/contents/banner-update.json"
           version="$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
           read_optional() {
@@ -99,7 +104,7 @@ jobs:
           tag="banner-$version"
           gh release create "$tag" "$RUNNER_TEMP/SpaceArena-Banner.zip" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Desktop banner $version" --notes "Automatic update for the Space Arena desktop banner."
+            --title "Winter desktop banner $version" --notes "Winter design from commit 8fe97c5, prepared for administrator rollout."
           gh api "$endpoint" --method PUT --silent -f branch="$channel" \
             -f message="Publish desktop banner $version" \
             -f "content=$(base64 -w0 "$RUNNER_TEMP/banner-update.json")" "${extra[@]}"
