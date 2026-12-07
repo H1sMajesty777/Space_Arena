@@ -22,7 +22,7 @@ const updateLabels = {
   no_release: 'В канале нет релиза',
   check_error: 'Ошибка проверки GitHub',
   download_error: 'Ошибка скачивания',
-  load_error: 'Ошибка загрузки страницы',
+  load_error: 'Сборка не загрузилась',
 };
 const rolloutLabels = {
   applied: 'Версия установлена',
@@ -31,7 +31,7 @@ const rolloutLabels = {
   waiting: 'Ждёт связи с сервером',
   offline: 'Получит при подключении',
   legacy: 'Проверяет по расписанию',
-  error: 'Ошибка обновления',
+  error: 'Обновление не применилось',
 };
 const overlayLabels = {
   starting: 'Запускается',
@@ -103,6 +103,13 @@ function duration(seconds) {
 
 function bannerVersion(version) {
   return version === 'bundled' ? 'Из установщика' : (version ?? '—');
+}
+
+function updateStatus(banner) {
+  if (banner?.status === 'load_error' && banner.version && banner.version !== banner.available) {
+    return 'Работает резервный баннер';
+  }
+  return updateLabels[banner?.status] ?? 'Нет отчёта';
 }
 
 function useAgentData(api, path, revision, interval) {
@@ -285,7 +292,7 @@ function AgentDetails({ device, onClose, onReport }) {
             ['Окно баннера', overlayLabels[runtime?.overlay]],
             ['Активный баннер', bannerVersion(banner?.version)],
             ['Сборка в GitHub по отчёту', bannerVersion(banner?.available)],
-            ['Последний результат обновления', updateLabels[banner?.status]],
+            ['Последний результат обновления', updateStatus(banner)],
             ['Последняя проверка GitHub', unixDate(banner?.checked_at)],
             ['Версия впервые подтверждена сервером', formattedDate(banner?.version_seen_at)],
             ['Сборок в кэше', runtime?.cache_builds],
@@ -508,7 +515,7 @@ function Overview({ inventory, search, connection, setSearch, setConnection, ope
                     <td className="agent-version">{device.runtime?.version ?? '—'}</td>
                     <td className="agent-version">{bannerVersion(device.banner?.version)}</td>
                     <td className="agent-update" data-update={device.banner?.status}>
-                      {updateLabels[device.banner?.status] ?? 'Нет отчёта'}
+                      {updateStatus(device.banner)}
                       {rolloutLabels[device.rollout_status] && (
                         <small className="agent-rollout-detail">
                           {rolloutLabels[device.rollout_status]}

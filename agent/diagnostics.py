@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-AGENT_VERSION = "1.2.1"
+AGENT_VERSION = "1.2.2"
 DIAGNOSTICS_PATH = Path(os.environ["LOCALAPPDATA"]) / "SpaceArena" / "agent-diagnostics.sqlite3"
 MAX_EVENTS = 500
 BATCH_SIZE = 12

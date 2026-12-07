@@ -55,6 +55,8 @@ class BannerReport:
             available = self._data["available"]
             if version and available and version_parts(version) >= version_parts(available):
                 self._data["status"] = "current"
+            elif not available and self._data["status"] == "load_error":
+                self._data["status"] = "waiting"
 
     def snapshot(self):
         with self._lock:
@@ -227,19 +229,20 @@ def watch_updates(cache, stop, on_ready, report, diagnostics, rollouts):
             report.update(available=version)
             active = read_version(cache)
             rejected = read_version(cache, "rejected")
-            if active and version_parts(active) >= version_parts(version):
+            retry_rejected = command is not None and version == rejected
+            if active and active != rejected and version_parts(active) >= version_parts(version):
                 loaded = report.snapshot()["version"]
                 report.update(status="current" if loaded == active else "waiting")
                 record_event("update_current", version=version)
             elif offered and offered != rejected and version_parts(offered) > version_parts(version):
                 report.update(available=offered, status="pending")
-            elif version == rejected:
+            elif version == rejected and not retry_rejected:
                 report.update(status="load_error")
             else:
                 failure = "download_error"
                 stage_update(cache, opener, stop, version, digest)
                 report.update(status="pending")
-                if version != offered and not stop.is_set():
+                if (version != offered or retry_rejected) and not stop.is_set():
                     keep = {version, offered, active}
                     for directory in cache.iterdir():
                         if VERSION.fullmatch(directory.name) and directory.is_dir() and directory.name not in keep:

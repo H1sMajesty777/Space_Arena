@@ -31,7 +31,7 @@ import win32ts
 import winerror
 from win32com.shell import shell
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot, qVersion
-from PySide6.QtWebEngineCore import QWebEnginePage
+from PySide6.QtWebEngineCore import QWebEngineLoadingInfo, QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
@@ -422,18 +422,22 @@ class SessionOverlay(QWebEngineView):
         self._active_banner = None
         self._loading_banner = None
         self._pending_banner = None
+        self._banner_url = QUrl()
+        self._shutting_down = False
         self.guest_link_changed.connect(self.sync_guest_link, Qt.ConnectionType.QueuedConnection)
         self.banner_update_ready.connect(self.queue_banner, Qt.ConnectionType.QueuedConnection)
-        self.loadFinished.connect(self.on_guest_page_loaded)
+        self.page().loadingChanged.connect(self.on_banner_loading_changed)
         self.page().renderProcessTerminated.connect(self.on_renderer_terminated)
 
-    def on_renderer_terminated(self, _status, exit_code):
-        record_event("renderer_terminated", code=exit_code & 0xFFFFFFFF)
+    def on_renderer_terminated(self, status, exit_code):
+        if not self._shutting_down and status != QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
+            record_event("renderer_terminated", code=exit_code & 0xFFFFFFFF)
 
     def load_banner(self, version):
         self._loading_banner = version
         path = f"{BANNER_UPDATE_PREFIX}{version}/index.html" if version else "/"
-        self.load(QUrl(self._local_origin + path + "?embedded=1"))
+        self._banner_url = QUrl(self._local_origin + path + "?embedded=1")
+        self.load(self._banner_url)
 
     @Slot(str)
     def queue_banner(self, version):
@@ -460,13 +464,22 @@ class SessionOverlay(QWebEngineView):
             'window.dispatchEvent(new Event("space-arena-guest-link"));'
         )
 
-    @Slot(bool)
-    def on_guest_page_loaded(self, loaded):
+    def on_banner_loading_changed(self, info):
+        if self._shutting_down or info.url() != self._banner_url:
+            return
+        status = info.status()
+        load_status = QWebEngineLoadingInfo.LoadStatus
         version = self._loading_banner
-        if loaded:
+        if status == load_status.LoadStoppedStatus:
+            if version != self._active_banner and self._pending_banner is None:
+                self._pending_banner = version
+            return
+        if status == load_status.LoadSucceededStatus:
             if version and version != self._active_banner:
                 try:
                     write_version(BANNER_CACHE, "active", version)
+                    if read_version(BANNER_CACHE, "rejected") == version:
+                        (BANNER_CACHE / "rejected").unlink(missing_ok=True)
                 except OSError:
                     logging.warning("Could not save the selected banner version", exc_info=True)
                     record_event("banner_load_error", reason="cache_write", version=version)
@@ -474,8 +487,11 @@ class SessionOverlay(QWebEngineView):
                 record_event("banner_loaded", version=version or "bundled")
             self._active_banner = version
             self._banner_report.loaded(version)
-            self.sync_guest_link()
-        elif version:
+            QTimer.singleShot(0, self.sync_guest_link)
+            return
+        if status != load_status.LoadFailedStatus:
+            return
+        if version:
             record_event("banner_load_error", reason="page_load", version=version)
             self._banner_report.update(status="load_error")
             try:
@@ -517,8 +533,12 @@ class SessionOverlay(QWebEngineView):
         return super().nativeEvent(event_type, message)
 
     def closeEvent(self, event):
-        self.unwatch_session()
+        self.begin_shutdown()
         super().closeEvent(event)
+
+    def begin_shutdown(self):
+        self._shutting_down = True
+        self.unwatch_session()
 
 
 def create_overlay(local_origin, current, banner_report):
@@ -721,7 +741,7 @@ def run():
         handle = int(window.winId())
         lower_overlay(handle)
 
-        app.aboutToQuit.connect(window.unwatch_session)
+        app.aboutToQuit.connect(window.begin_shutdown)
         watch_overlay_visibility(window, handle, diagnostics)
         threading.Thread(
             target=watch_updates,
