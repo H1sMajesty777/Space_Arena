@@ -3,6 +3,7 @@ import { contacts } from './contacts';
 import { images } from './images';
 import { Prices } from './Prices';
 import { Zones } from './Zones.jsx';
+import { ZONES } from './zones';
 import { AnimatedNumber, HeadlineWord } from './AnimatedText';
 import { PUBLIC_KITCHEN_HOURS } from '../../config/menu';
 import { SiteBrand } from '../../components/SiteBrand';
@@ -49,7 +50,7 @@ function Hero({ booking }) {
             </a>
           </div>
           <a className="hero-address" href="#contacts">
-            <span>{contacts.address} ↗</span>
+            <span>{contacts.address}</span>
             <span>{contacts.hours}</span>
           </a>
         </div>
@@ -65,9 +66,9 @@ function Hero({ booking }) {
         <div className="rv" style={{ '--d': '0.1s' }}>
           <a href="#zones">
             <b>
-              <AnimatedNumber value={9} /> зон
+              <AnimatedNumber value={ZONES.filter((zone) => zone.tariff).length} /> зон
             </b>
-            <span>Посмотреть залы ↓</span>
+            <span>Посмотреть залы</span>
           </a>
         </div>
         <div className="rv" style={{ '--d': '0.2s' }}>
@@ -79,17 +80,6 @@ function Hero({ booking }) {
         <div className="rv" style={{ '--d': '0.3s' }}>
           <b>Logitech</b>
           <span>Периферия для ПК</span>
-        </div>
-      </div>
-      <div className="tk" aria-hidden="true">
-        <div className="tk-track">
-          {[0, 1].map((copy) => (
-            <span className="tk-copy" key={copy}>
-              PLAY BEYOND LIMITS<i>✦</i>
-              <b>SPACE ARENA</b>
-              <i>✦</i>YOUR GAME. YOUR RULES.<i>✦</i>
-            </span>
-          ))}
         </div>
       </div>
     </>
@@ -110,12 +100,12 @@ function Contacts({ booking, phone, telegram }) {
           <h3>{contacts.address}</h3>
           <p>Москва · {contacts.hours}</p>
           <a className="btn" href={directions} target="_blank" rel="noopener">
-            Построить маршрут ↗
+            Построить маршрут
           </a>
           <div className="location-links">
             <a href={phone}>{contacts.phone}</a>
             <a href={telegram} target="_blank" rel="noopener">
-              Telegram ↗
+              Telegram
             </a>
             <a {...booking}>Забронировать</a>
           </div>
@@ -142,7 +132,7 @@ export function Home({ hidden, booking, phone, telegram }) {
           </p>
           <div>
             <a className="btn" href="#menu" data-m="">
-              Открыть меню ✦
+              Открыть меню
             </a>
           </div>
           <img

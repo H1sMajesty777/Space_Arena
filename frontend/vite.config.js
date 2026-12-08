@@ -54,7 +54,11 @@ export default defineConfig({
   },
   server: {
     fs: {
-      allow: [import.meta.dirname, resolve(import.meta.dirname, '../backend/club-settings.json')],
+      allow: [
+        import.meta.dirname,
+        resolve(import.meta.dirname, '../backend/club-settings.json'),
+        resolve(import.meta.dirname, '../backend/app/club_menu.json'),
+      ],
     },
     proxy: {
       '/api': 'http://127.0.0.1:8000',

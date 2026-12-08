@@ -42,3 +42,7 @@ export function imageSource(path) {
   if (path.startsWith('/uploads/')) return `${API_BASE}${path}`;
   return path.startsWith('assets/') ? `/${path}` : path;
 }
+
+export function isPackshot(path) {
+  return /^\/?assets\/packshots\//.test(path ?? '');
+}

@@ -85,9 +85,9 @@ export const tableAliases = {
   64: 'Space Room(69)',
   65: 'T1(70)',
   66: 'T2(71)',
-  [tv1]: 'TV1(66)',
+  [tv1]: 'TV1(64)',
   [tv2]: 'TV2(65)',
-  [tv3]: 'TV3(64)',
+  [tv3]: 'TV3(66)',
   [tv4]: 'TV4(67)',
   [tv5]: 'TV5(68)',
 };

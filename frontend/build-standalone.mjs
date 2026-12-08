@@ -12,9 +12,15 @@ async function inlineImage(path) {
   return `data:${types[extname(path)]};base64,${data.toString('base64')}`;
 }
 
+const clubMenu = JSON.parse(await readFile(new URL('../backend/app/club_menu.json', import.meta.url), 'utf8'));
+const clubImagePaths = Object.fromEntries(
+  clubMenu.flatMap(({ categories }) =>
+    categories.flatMap(({ items }) => items.map(([, , , photo]) => [photo, `/${photo}`])),
+  ),
+);
 const images = Object.fromEntries(
   await Promise.all(
-    Object.entries(imagePaths).map(async ([key, path]) => [key, await inlineImage(path)]),
+    Object.entries({ ...imagePaths, ...clubImagePaths }).map(async ([key, path]) => [key, await inlineImage(path)]),
   ),
 );
 

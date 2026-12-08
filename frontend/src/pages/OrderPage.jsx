@@ -21,8 +21,10 @@ import {
 } from '../config/menu';
 import { usePolling } from '../hooks/usePolling';
 import { useOrderView } from '../hooks/useOrderView';
+import { useMenuSwipe } from '../hooks/useMenuSwipe';
 
 const CART_STORAGE_KEY = 'space-cart';
+const ORDERING_ENABLED = import.meta.env.VITE_ORDERING_ENABLED === 'true';
 
 /* ---------- Корзина в браузере ---------- */
 function readCart() {
@@ -241,14 +243,23 @@ export function OrderPage() {
   const hasBlocked = rows.some(
     (row) => row.unavailable || row.needsReview || row.quantity > MAX_QUANTITY_PER_VARIANT,
   );
-  // const orderEnabled = Boolean(table && online && (!session?.visit_id || sharedCart));
-  const orderEnabled = false
+  const orderEnabled =
+    ORDERING_ENABLED && Boolean(table && online && (!session?.visit_id || sharedCart));
   const canEdit = orderEnabled && !sending && !cartBusy;
   const canSubmit = canEdit && !hasBlocked && rows.length > 0 && rows.length <= MAX_ORDER_LINES;
   const editingRow = view.name === 'item' && view.rowKey;
   const detailRow = editingRow && rows.find((row) => row.key === editingRow);
-  const requestedItem = view.name === 'item' && itemsById.get(view.itemId);
-  const detailItem = requestedItem?.image_url ? requestedItem : null;
+  const detailItem = view.name === 'item' && itemsById.get(view.itemId);
+  const browseIds =
+    view.from === 'menu' && Array.isArray(view.browseIds)
+      ? view.browseIds.filter((id) => itemsById.get(id)?.category === detailItem?.category)
+      : [];
+  const itemIndex = browseIds.indexOf(view.itemId);
+  function stepItem(direction) {
+    const itemId = browseIds[itemIndex + direction];
+    if (itemId) navigate('item', { replace: true, itemId, browseIds });
+  }
+  const itemSwipe = useMenuSwipe(itemIndex >= 0 && browseIds.length > 1 ? stepItem : null);
 
   async function removeUnavailable() {
     const availableKeys = rows.filter((row) => !row.unavailable).map((row) => row.key);
@@ -308,7 +319,8 @@ export function OrderPage() {
   const menuAction = () => back('menu');
   const orderAction = () => navigate('orders');
   const cartAction = shopView === 'cart' ? undefined : openCart;
-  const backFromItem = () => back(editingRow ? 'cart' : 'menu');
+  const itemFromCart = view.name === 'item' && (editingRow || view.from === 'cart');
+  const backFromItem = () => back(itemFromCart ? 'cart' : 'menu');
 
   return (
     <>
@@ -361,6 +373,7 @@ export function OrderPage() {
                 ? 'Кухня закрыта · Доступно меню 24/7'
                 : `Кухня ${KITCHEN_HOURS} ${KITCHEN_TIME_ZONE_LABEL}`}
             </span>
+            {online && !ORDERING_ENABLED && <span>Заказы принимает бармен</span>}
           </div>
           <img className="fd a" src="/assets/dishes/hachapuriImeretian.jpg" alt="" />
           <img className="fd b" src="/assets/dishes/plov.jpg" alt="" />
@@ -389,7 +402,7 @@ export function OrderPage() {
           items={items}
           cart={cart}
           onChange={changeQuantity}
-          onDetails={(item) => item.image_url && navigate('item', { itemId: item.id })}
+          onDetails={(item, browseIds) => navigate('item', { itemId: item.id, browseIds })}
           onSave={saveSelection}
           enabled={orderEnabled}
           busy={cartBusy || sending}
@@ -404,7 +417,7 @@ export function OrderPage() {
         </footer>
       </main>
 
-      {table && (shopView === 'cart' || editingRow) && (
+      {table && (shopView === 'cart' || itemFromCart) && (
         <main className="w order-subpage checkout-page" hidden={shopView !== 'cart'} tabIndex={-1}>
           <OrderHeading title="Корзина" label={placeLabel} backLabel="К меню" onBack={menuAction} />
           {!online && (
@@ -413,6 +426,7 @@ export function OrderPage() {
             </p>
           )}
           <Checkout
+            items={items}
             rows={rows}
             total={total}
             quantity={quantity}
@@ -425,6 +439,7 @@ export function OrderPage() {
             onBack={menuAction}
             onSubmit={submitOrder}
             onQuantityChange={changeQuantity}
+            onDetails={(item) => navigate('item', { itemId: item.id })}
             onSave={saveSelection}
             onEdit={(row) =>
               navigate('item', {
@@ -487,12 +502,38 @@ export function OrderPage() {
       )}
 
       {shopView === 'item' && (
-        <main className="w order-subpage item-subpage" tabIndex={-1}>
+        <main className="w order-subpage item-subpage" tabIndex={-1} {...itemSwipe}>
           <OrderHeading
             title={detailItem?.name || (online ? 'Позиция недоступна' : 'Загружаем позицию…')}
             label={detailItem?.category}
-            backLabel={editingRow ? 'К корзине' : 'К меню'}
+            backLabel={itemFromCart ? 'К корзине' : 'К меню'}
             onBack={backFromItem}
+            action={
+              itemIndex >= 0 &&
+              browseIds.length > 1 && (
+                <nav className="menu-item-pager" aria-label="Позиции категории">
+                  <button
+                    type="button"
+                    aria-label="Предыдущая позиция"
+                    disabled={itemIndex === 0}
+                    onClick={() => stepItem(-1)}
+                  >
+                    ‹
+                  </button>
+                  <span>
+                    {itemIndex + 1} / {browseIds.length}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Следующая позиция"
+                    disabled={itemIndex === browseIds.length - 1}
+                    onClick={() => stepItem(1)}
+                  >
+                    ›
+                  </button>
+                </nav>
+              )
+            }
           />
           {detailItem && (
             <ItemDetails

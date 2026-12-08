@@ -2,6 +2,7 @@
 html:has(.order-app) {
   --order-header-height: 70px;
   scroll-padding-top: calc(var(--order-header-height) + env(safe-area-inset-top, 0px));
+  overscroll-behavior-x: none;
   scrollbar-width: none;
 }
 
@@ -134,24 +135,11 @@ html:has(.order-app)::-webkit-scrollbar {
   padding-inline: 20px;
 }
 
-.order-app .order-menu-chips {
-  column-gap: 6px;
-}
-
-.order-app .order-menu-chips button {
-  padding-inline: 15px;
-}
-
-.order-app .order-menu-chips button[aria-current='location'] {
-  border-color: #8b61b7;
-  background: #2e1a42;
-  color: #ead8ff;
-}
 .order-catalog .order-menu-columns {
   padding-bottom: 0;
 }
 
-.order-menu-panel .mh2 h2 {
+.order-menu-panel .mh2 h3 {
   flex: 1;
   font: 700 clamp(14px, 1.5vw, 18px)/1.25 var(--hd);
   text-transform: uppercase;
@@ -1290,10 +1278,6 @@ html:has(.order-app)::-webkit-scrollbar {
   }
 }
 
-.menu-category-arrived .mh2 {
-  animation: order-arrive 0.45s ease-out both;
-}
-
 @media (max-width: 820px), (hover: none) and (max-width: 980px) {
   html:has(.order-app) {
     --order-header-height: 56px;
@@ -1321,17 +1305,6 @@ html:has(.order-app)::-webkit-scrollbar {
     padding-inline: 8px;
   }
 
-  .order-app .order-menu-chips {
-    overscroll-behavior-inline: contain;
-    scroll-padding-inline: 12px;
-    padding-inline-end: 18px;
-    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-  }
-
-  .order-app .order-menu-chips button {
-    padding-inline: 11px;
-  }
-
   .order-app .order-toolbar .w {
     padding-inline: max(var(--mobile-gutter), env(safe-area-inset-left, 0px))
       max(var(--mobile-gutter), env(safe-area-inset-right, 0px));
@@ -1346,7 +1319,7 @@ html:has(.order-app)::-webkit-scrollbar {
     flex-wrap: wrap;
   }
 
-  .order-menu-panel .mh2 h2 {
+  .order-menu-panel .mh2 h3 {
     font-size: 14px;
   }
 
@@ -1554,12 +1527,34 @@ html:has(.order-app)::-webkit-scrollbar {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .order-menu-section:nth-child(even) {
+    --category-entry-x: 16px;
+    --category-entry-delay: 45ms;
+  }
+
+  .order-menu-section.menu-category-arrived .order-menu-panel {
+    animation: order-category-entry 0.48s cubic-bezier(.2,.8,.2,1) var(--category-entry-delay, 0ms) backwards;
+  }
+
   .order-hit-photos.photos-arrived .order-hit-photo {
     animation: order-photo-arrival .68s cubic-bezier(.19,.8,.25,1) var(--photo-delay,0ms) both;
   }
 
   .order-hit-photo:nth-child(even) {
     --photo-entry-x: 38px;
+  }
+}
+
+@keyframes order-category-entry {
+  from {
+    opacity: .46;
+    translate: var(--category-entry-x, -16px) 20px;
+    scale: .985;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
   }
 }
 

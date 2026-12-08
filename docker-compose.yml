@@ -56,6 +56,7 @@ services:
       dockerfile: frontend/Dockerfile
       args:
         VITE_YANDEX_MAPS_KEY: ${VITE_YANDEX_MAPS_KEY:-}
+        VITE_ORDERING_ENABLED: ${VITE_ORDERING_ENABLED:-false}
     restart: unless-stopped
     ports:
       - "8080:80"

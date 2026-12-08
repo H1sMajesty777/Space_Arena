@@ -1,0 +1,130 @@
+[
+  {
+    "id": "club-drinks",
+    "title": "Напитки клуба",
+    "allDay": true,
+    "categories": [
+      {
+        "title": "Вода и холодный чай",
+        "items": [
+          ["Байкал Резерв газированный (стекло)", "250 мл", 180, "assets/packshots/club/baikal-reserve-sparkling-250.webp"],
+          ["Байкал Резерв без газа (стекло)", "250 мл", 180, "assets/packshots/club/baikal-pearl-still-250.webp"],
+          ["Байкал Резерв газированный (стекло)", "530 мл", 320, "assets/packshots/club/baikal-reserve-sparkling-530.webp"],
+          ["Байкал Резерв без газа (стекло)", "530 мл", 320, "assets/packshots/club/baikal-pearl-still-530.webp"],
+          ["Липтон зелёный", "500 мл", 200, "assets/packshots/club/lipton-green-500.webp"],
+          ["Липтон лимон", "500 мл", 200, "assets/packshots/club/lipton-lemon-500.webp"],
+          ["Липтон персик", "500 мл", 200, "assets/packshots/club/lipton-peach-500.webp"]
+        ]
+      },
+      {
+        "title": "Соки",
+        "items": [
+          ["Сок Эль Примо, яблоко", "200 мл", 180, "assets/packshots/club/il-primo-apple-200.webp"],
+          ["Сок Эль Примо, вишня", "200 мл", 180, "assets/packshots/club/il-primo-cherry-200.webp"],
+          ["Сок Эль Примо, ананас", "200 мл", 180, "assets/packshots/club/il-primo-pineapple-200.webp"],
+          ["Сок Эль Примо, апельсин", "200 мл", 180, "assets/packshots/club/il-primo-orange-200.webp"],
+          ["Сок Эль Примо, томат", "200 мл", 180, "assets/packshots/club/il-primo-tomato-200.webp"],
+          ["Добрый Палпи, апельсин", "450 мл", 200, "assets/packshots/club/dobry-pulpy-orange-450.webp"],
+          ["Добрый Палпи, мультифрут", "450 мл", 200, "assets/packshots/club/dobry-pulpy-tropical-450.webp"]
+        ]
+      },
+      {
+        "title": "Энергетики",
+        "items": [
+          ["Ред Булл без сахара", "250 мл", 250, "assets/packshots/club/red-bull-sugarfree-250.webp"],
+          ["Ред Булл белый персик", "250 мл", 250, "assets/packshots/club/red-bull-white-peach-250.webp"],
+          ["Ред Булл классик", "250 мл", 250, "assets/packshots/club/red-bull-original-250.webp"],
+          ["Ред Булл арбуз", "250 мл", 250, "assets/packshots/club/red-bull-watermelon-250.webp"],
+          ["Ред Булл тропик", "250 мл", 250, "assets/packshots/club/red-bull-tropical-250.webp"],
+          ["Ред Булл классик", "473 мл", 350, "assets/packshots/club/red-bull-original-473.webp"],
+          ["Горилла Ориджинал", "450 мл", 250, "assets/packshots/club/gorilla-original-450.webp"],
+          ["Горилла без сахара", "450 мл", 250, "assets/packshots/club/gorilla-zero-sugar-450.webp"],
+          ["Горилла манго-кокос", "450 мл", 250, "assets/packshots/club/gorilla-mango-coconut-450.webp"],
+          ["Горилла Тропикал Панч", "450 мл", 250, "assets/packshots/club/gorilla-tropical-punch-450.webp"],
+          ["Горилла арбуз-дыня", "450 мл", 250, "assets/packshots/club/gorilla-watermelon-melon-450.webp"],
+          ["Горилла Ультимэйт", "450 мл", 250, "assets/packshots/club/gorilla-ultimate-450.webp"],
+          ["Адреналин Раш", "449 мл", 280, "assets/packshots/club/adrenaline-rush-449.webp"],
+          ["Адреналин Раш без сахара", "449 мл", 280, "assets/packshots/club/adrenaline-rush-zero-sugar-449.webp"],
+          ["Адреналин Ред Энерджи", "449 мл", 280, "assets/packshots/club/adrenaline-rush-red-energy-449.webp"],
+          ["Берн классик", "449 мл", 300, "assets/packshots/club/burn-original-449.webp"],
+          ["Берн гуава", "449 мл", 300, "assets/packshots/club/burn-guava-449.webp"],
+          ["Берн яблоко и киви", "449 мл", 300, "assets/packshots/club/burn-apple-kiwi-449.webp"],
+          ["Берн манго", "449 мл", 300, "assets/packshots/club/burn-mango-449.webp"],
+          ["Берн Сочная Энергия", "449 мл", 300, "assets/packshots/club/burn-juicy-energy-449.webp"],
+          ["Лит классика", "450 мл", 220, "assets/packshots/club/lit-energy-classic-450.webp"],
+          ["Лит черника", "450 мл", 220, "assets/packshots/club/lit-energy-blueberry-450.webp"],
+          ["Лит персик-манго", "450 мл", 220, "assets/packshots/club/lit-energy-peach-mango-450.webp"],
+          ["Лит малина", "450 мл", 220, "assets/packshots/club/lit-energy-raspberry-450.webp"],
+          ["Лит Бабл Гам клубника", "450 мл", 220, "assets/packshots/club/lit-energy-strawberry-bubblegum-450.webp"],
+          ["Монстр Энерджи", "500 мл", 380, "assets/packshots/club/monster-energy-original-500.webp"],
+          ["Монстр Энерджи Зеро Шугар Пич", "500 мл", 380, "assets/packshots/club/monster-ultra-peachy-keen-500.webp"],
+          ["Монстр Ультра Вайт", "500 мл", 380, "assets/packshots/club/monster-ultra-white-500.webp"],
+          ["Монстр Энерджи Марипоса", "500 мл", 380, "assets/packshots/club/monster-mariposa-500.webp"],
+          ["Монстр Рио Панч", "500 мл", 380, "assets/packshots/club/monster-rio-punch-500.webp"],
+          ["Боржоми Energia яблоко-фейхоа", "240 мл", 250, "assets/packshots/club/borjomi-energia-apple-feijoa-240.webp"],
+          ["Боржоми Energia оригинальный", "240 мл", 250, "assets/packshots/club/borjomi-energia-original-240.webp"],
+          ["Боржоми Energia вишня", "240 мл", 250, "assets/packshots/club/borjomi-energia-cherry-240.webp"],
+          ["Боржоми Energia цитрусовый микс", "240 мл", 250, "assets/packshots/club/borjomi-energia-citrus-240.webp"]
+        ]
+      },
+      {
+        "title": "Газированные напитки",
+        "items": [
+          ["Кока-Кола (банка)", "330 мл", 250, "assets/packshots/club/coca-cola-classic-330.webp"],
+          ["Кока-Кола Зеро (банка)", "330 мл", 250, "assets/packshots/club/coca-cola-zero-330.webp"],
+          ["Фанта (банка)", "330 мл", 250, "assets/packshots/club/fanta-orange-330.webp"],
+          ["Др. Пеппер классик", "330 мл", 230, "assets/packshots/club/dr-pepper-classic-330.webp"],
+          ["Др. Пеппер вишня", "330 мл", 230, "assets/packshots/club/dr-pepper-cherry-330.webp"]
+        ]
+      },
+      {
+        "title": "Безалкогольное пиво",
+        "items": [
+          ["Корона Зеро, пивной напиток", "330 мл", 300, "assets/packshots/club/corona-cero-330.webp"],
+          ["Перони Настро Аззуро", "330 мл", 400, "assets/packshots/club/peroni-nastro-azzurro-zero-330.webp"],
+          ["Клаусталлер Ориджинал", "330 мл", 270, "assets/packshots/club/clausthaler-original-330.webp"]
+        ]
+      }
+    ]
+  },
+  {
+    "id": "bar-snacks",
+    "title": "Бар 24/7",
+    "allDay": true,
+    "categories": [
+      {
+        "title": "Батончики",
+        "items": [
+          ["Сникерс", "", 200, "assets/packshots/club/snickers.webp"],
+          ["Марс", "", 200, "assets/packshots/club/mars.webp"],
+          ["Пикник", "", 200, "assets/packshots/club/picnic.webp"],
+          ["Натс", "", 200, "assets/packshots/club/nuts.webp"],
+          ["Баунти", "", 200, "assets/packshots/club/bounty.webp"],
+          ["КитКат Кранчи молочный", "", 200, "assets/packshots/club/kitkat-chunky-milk.webp"],
+          ["Твикс", "", 200, "assets/packshots/club/twix.webp"]
+        ]
+      },
+      {
+        "title": "Драже и орехи",
+        "items": [
+          ["Мальтизерс", "", 250, "assets/packshots/club/maltesers.webp"],
+          ["M&M’s", "Коричневая упаковка", 250, "assets/packshots/club/m-and-ms-chocolate.webp"],
+          ["M&M’s", "Жёлтая упаковка", 250, "assets/packshots/club/m-and-ms-peanut.webp"],
+          ["Скитлз", "Красная упаковка", 250, "assets/packshots/club/skittles-fruits.webp"],
+          ["Арахис «Джаз»", "", 120, "assets/packshots/club/jazz-peanuts.webp"],
+          ["Фисташки «Джаз»", "", 180, "assets/packshots/club/jazz-pistachios.webp"]
+        ]
+      },
+      {
+        "title": "Чипсы",
+        "items": [
+          ["Pringles классические", "40 г", 250, "assets/packshots/club/pringles-original-mini-40.webp"],
+          ["Pringles соль и уксус", "40 г", 250, "assets/packshots/club/pringles-salt-vinegar-mini-40.webp"],
+          ["Pringles сметана и лук", "40 г", 250, "assets/packshots/club/pringles-sour-cream-onion-mini-40.webp"],
+          ["Pringles барбекю", "40 г", 250, "assets/packshots/club/pringles-barbecue-mini-40.webp"],
+          ["Pringles острый перец", "40 г · Чёрная упаковка", 250, "assets/packshots/club/pringles-hot-spicy-mini-40.webp"]
+        ]
+      }
+    ]
+  }
+]

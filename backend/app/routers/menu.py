@@ -14,7 +14,7 @@ from .access import require_guest
 
 router = APIRouter()
 
-MENU_CACHE_KEY = "menu:all:v5"
+MENU_CACHE_KEY = "menu:all:v6"
 MENU_CACHE_SECONDS = 15
 REQUIRED_ITEM_FIELDS = ("name", "price", "category", "all_day", "sort_order", "is_hit")
 

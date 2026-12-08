@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { imageSource } from '../api/client';
+import { imageSource, isPackshot } from '../api/client';
 import {
   KITCHEN_HOURS,
   selectionMatches,
@@ -138,9 +138,15 @@ export function ItemDetails({ item, row, enabled, onClose, onSave }) {
   return (
     <div
       data-unavailable={Boolean(unavailable) || undefined}
-      className="item-layout item-with-photo"
+      className={`item-layout${item.image_url ? ' item-with-photo' : ''}`}
     >
-      <img className="item-photo" src={imageSource(item.image_url)} alt="" />
+      {item.image_url && (
+        <img
+          className={isPackshot(item.image_url) ? 'item-photo item-packshot' : 'item-photo'}
+          src={imageSource(item.image_url)}
+          alt=""
+        />
+      )}
       <section className="order-panel item-panel" aria-label="Сведения о позиции">
         <strong className="item-price">{money(item.price)}</strong>
         {item.description && <p className="item-description">{item.description}</p>}

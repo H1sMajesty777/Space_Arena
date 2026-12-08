@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
 import { MenuBrand } from '../../components/SiteBrand';
 import { PUBLIC_KITCHEN_HOURS } from '../../config/menu';
-import { DISHES, MENU } from './content';
+import { DISHES } from './content';
 import { images } from './images';
 import { HeadlineWord } from './AnimatedText';
+import { MENU_SECTIONS } from './menu-sections';
 import { REDUCED_MOTION } from './usePublicMotion';
 
 const dishesById = new Map(DISHES.map((dish) => [dish.id, dish]));
+const normalize = (value) => value.toLocaleLowerCase('ru').replaceAll('ё', 'е');
 const photoDirections = [
   [-80, 0],
   [80, 0],
@@ -69,20 +71,33 @@ export function PublicMenu({ hidden, header }) {
   const [search, setSearch] = useState('');
   const [onlyAllDay, setOnlyAllDay] = useState(false);
   const bar = useRef(null);
-  const query = search.trim().toLowerCase();
-  const categories = MENU.map((category, index) => {
-    const items = category.items.map(([name, note, price]) => ({
-      name,
-      note,
-      price,
-      visible:
-        (!onlyAllDay || category.allDay) &&
-        `${name}${note} ${price} ₽`.toLowerCase().includes(query),
-    }));
-    return { ...category, id: `m${index}`, items, visible: items.some((item) => item.visible) };
+  const query = normalize(search.trim());
+  const sections = MENU_SECTIONS.map((section) => {
+    const categories = section.categories.map((category, index) => {
+      const allDay = Boolean(section.allDay || category.allDay);
+      const items = category.items.map(([name, note, price, photo]) => ({
+        name,
+        note,
+        price,
+        photo,
+        visible:
+          (!onlyAllDay || allDay) &&
+          normalize(`${name} ${note} ${price} ₽ ${category.title} ${section.title}`).includes(
+            query,
+          ),
+      }));
+      return {
+        ...category,
+        allDay,
+        id: `${section.id}-${index}`,
+        items,
+        visible: items.some((item) => item.visible),
+      };
+    });
+    return { ...section, categories, visible: categories.some((category) => category.visible) };
   });
 
-  function scrollToCategory(id) {
+  function scrollToMenuBlock(id) {
     const block = document.getElementById(id);
     const safeTop = parseFloat(getComputedStyle(header.current).top) || 0;
     const stickyBar =
@@ -101,11 +116,6 @@ export function PublicMenu({ hidden, header }) {
         <h1 className="sp gr" aria-label="Меню">
           <HeadlineWord text="Меню" />
         </h1>
-        <p className="by">BY GULIANI</p>
-        <div className="tg">
-          <span>Кухня {PUBLIC_KITCHEN_HOURS}</span>
-          <span>Позиции с отметкой 24/7 доступны круглосуточно</span>
-        </div>
         <img
           className="fd a"
           src={images.hachapuriImeretian}
@@ -134,63 +144,110 @@ export function PublicMenu({ hidden, header }) {
 
       <div className="bar" ref={bar}>
         <div className="w">
-          <input
-            id="q"
-            type="search"
-            placeholder="Найти блюдо…"
-            aria-label="Поиск по меню"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <div className="chs" id="chs">
+          <div className="chs public-menu-search-row">
+            <input
+              id="q"
+              type="search"
+              placeholder="Поиск по меню…"
+              aria-label="Поиск по меню"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
             <button
               type="button"
               className={onlyAllDay ? 'on' : undefined}
               aria-pressed={onlyAllDay}
-              onClick={() => setOnlyAllDay(!onlyAllDay)}
+              onClick={() => setOnlyAllDay((current) => !current)}
             >
-              Круглосуточно
+              Только 24/7
             </button>
-            {categories.map(({ id, title, visible }) => (
-              <button type="button" key={id} hidden={!visible} onClick={() => scrollToCategory(id)}>
+          </div>
+          <nav className="chs public-menu-section-links" aria-label="Разделы меню">
+            {sections.map(({ id, title, visible }) => (
+              <button
+                type="button"
+                key={id}
+                hidden={!visible}
+                onClick={() => scrollToMenuBlock(id)}
+              >
                 {title}
               </button>
             ))}
-          </div>
+          </nav>
         </div>
       </div>
 
       <div className="w">
-        <div className="mg" id="mg">
-          {categories.map(({ id, title, visible, allDay, items, photos }, index) => (
-            <div className="mc" id={id} key={id} hidden={!visible}>
-              <section className="ms gl rv" data-g="" style={{ '--d': `${(index % 2) * 0.1}s` }}>
-                <div className="mh2">
-                  <h3>{title}</h3>
-                  {allDay && <em>24/7</em>}
+        {sections.map(({ id, title, visible, allDay, categories }) => (
+          <section
+            className="public-menu-section"
+            id={id}
+            key={id}
+            hidden={!visible}
+            aria-labelledby={`${id}-heading`}
+          >
+            <header className="public-menu-section-heading">
+              <h2 id={`${id}-heading`}>{title}</h2>
+              {id === 'guliani-menu' && <p>Кухня {PUBLIC_KITCHEN_HOURS}</p>}
+            </header>
+            <nav className="chs public-menu-category-links" aria-label={`Категории: ${title}`}>
+              {categories.map((category) => (
+                <button
+                  type="button"
+                  key={category.id}
+                  hidden={!category.visible}
+                  onClick={() => scrollToMenuBlock(category.id)}
+                >
+                  {category.title}
+                </button>
+              ))}
+            </nav>
+            <div className="mg">
+              {categories.map((category, index) => (
+                <div className="mc" id={category.id} key={category.id} hidden={!category.visible}>
+                  <section
+                    className="ms gl rv"
+                    data-g=""
+                    style={{ '--d': `${(index % 2) * 0.1}s` }}
+                  >
+                    <div className="mh2">
+                      <h3>{category.title}</h3>
+                      {category.allDay && !allDay && <em>24/7</em>}
+                    </div>
+                    <ul>
+                      {category.items.map(({ name, note, price, photo, visible }) => (
+                        <li key={`${name}|${note}`} hidden={!visible}>
+                          {photo && (
+                            <img
+                              className="public-menu-packshot"
+                              src={images[photo] ?? `/${photo}`}
+                              alt=""
+                              width="60"
+                              height="60"
+                              loading="lazy"
+                            />
+                          )}
+                          <div>
+                            <b>{name}</b>
+                            {note && <small>{note}</small>}
+                          </div>
+                          <s />
+                          <span>{price} ₽</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                  <PhotoScatter photos={category.photos ?? []} categoryIndex={index} />
                 </div>
-                <ul>
-                  {items.map(({ name, note, price, visible }) => (
-                    <li key={name} hidden={!visible}>
-                      <div>
-                        <b>{name}</b>
-                        {note && <small>{note}</small>}
-                      </div>
-                      <s />
-                      <span>{price} ₽</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-              <PhotoScatter photos={photos} categoryIndex={index} />
+              ))}
             </div>
-          ))}
-        </div>
+          </section>
+        ))}
         <p
           className="no2"
           id="no"
           role="status"
-          hidden={categories.some((category) => category.visible)}
+          hidden={sections.some((section) => section.visible)}
         >
           Ничего не найдено
         </p>

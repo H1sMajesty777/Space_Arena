@@ -1,6 +1,7 @@
 """Создание таблиц и совместимое обновление базы предыдущей версии."""
 
 import json
+from collections import Counter
 from pathlib import Path
 
 from sqlalchemy import select, text, update
@@ -11,6 +12,14 @@ from .config import settings
 from .database import Base, SessionLocal, engine
 from .models import AdminUser, ClubTable, MenuItem
 from .security import password_hash
+
+
+LEGACY_BORJOMI = {
+    "Боржоми Energia яблоко-фейхоа": "Боржоми яблоко-фейхоа",
+    "Боржоми Energia оригинальный": "Боржоми классика",
+    "Боржоми Energia вишня": "Боржоми вишня",
+    "Боржоми Energia цитрусовый микс": "Боржоми цитрусовый",
+}
 
 
 async def initialize_database():
@@ -63,6 +72,7 @@ async def initialize_database():
         "ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS temperature_options JSON NOT NULL DEFAULT '[]'",
         "ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE",
+        "CREATE TABLE IF NOT EXISTS catalog_imports (name VARCHAR(80) PRIMARY KEY)",
     ]
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
@@ -103,7 +113,63 @@ async def initialize_database():
                     item.sort_order = sample["sort_order"]
                     if item.category == "Меню":
                         item.category = sample["category"]
+        await import_club_menu(session, existing)
         await session.commit()
+
+
+async def claim_catalog_import(session, name):
+    return await session.scalar(text("""
+        INSERT INTO catalog_imports (name) VALUES (:name)
+        ON CONFLICT DO NOTHING
+        RETURNING name
+    """), {"name": name})
+
+
+async def import_club_menu(session, existing):
+    initial_import = await claim_catalog_import(session, "club-drinks-and-snacks-v1")
+    photo_import = await claim_catalog_import(session, "club-drinks-and-snacks-photos-v2")
+    if not (initial_import or photo_import):
+        return
+
+    sections = json.loads((Path(__file__).parent / "club_menu.json").read_text(encoding="utf-8"))
+    existing_by_key = {(item.category, item.name): item for item in existing}
+    position = 1000
+    for section in sections:
+        for category in section["categories"]:
+            title = category["title"]
+            counts = Counter(row[0] for row in category["items"])
+            for name, note, price, photo in category["items"]:
+                position += 1
+                if counts[name] > 1:
+                    name, note = f"{name} ({note})", ""
+                item = existing_by_key.get((title, name))
+                legacy_name = LEGACY_BORJOMI.get(name)
+                legacy_item = (
+                    existing_by_key.get(("Газированные напитки", legacy_name))
+                    if photo_import and legacy_name and item is None
+                    else None
+                )
+                if legacy_item is not None:
+                    item = legacy_item
+                    if not item.is_archived:
+                        item.name = name
+                        item.category = title
+                        item.description = note
+                if item is None and (initial_import or legacy_name):
+                    session.add(MenuItem(
+                        name=name,
+                        category=title,
+                        description=note or None,
+                        image_url=photo,
+                        price=price,
+                        all_day=section["allDay"],
+                        sort_order=position,
+                    ))
+                elif item is not None and photo_import and not item.is_archived:
+                    if not item.image_url or item.image_url.lstrip("/").startswith("assets/packshots/"):
+                        item.image_url = photo
+                    if title == "Чипсы" and item.description in (None, "", "Чёрная упаковка"):
+                        item.description = note
 
 
 async def configure_staff(session):

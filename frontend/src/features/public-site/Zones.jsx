@@ -1,210 +1,159 @@
-import { useRef, useState } from 'react';
-import { Modal } from '../../components/Modal';
+import { useState } from 'react';
 import { money } from '../../config/orders';
 import { PRICES, TARIFF_DAYS, TARIFF_PERIODS } from './content';
-import { AnimatedNumber } from './AnimatedText';
 import { images } from './images';
 import { ZONES } from './zones';
 
 const tariffs = new Map(PRICES.map((tariff) => [tariff.name, tariff]));
+const groups = [
+  {
+    label: 'Игровые ПК',
+    zones: ZONES.filter((zone) => zone.tariff && !zone.name.startsWith('PlayStation')),
+  },
+  {
+    label: 'PlayStation',
+    zones: ZONES.filter(
+      (zone) => zone.name.startsWith('PlayStation') || zone.name === 'Space Room',
+    ),
+  },
+  { label: 'В клубе', zones: ZONES.filter((zone) => !zone.tariff) },
+];
 
-function ZoneGallery({ photos }) {
+function ZoneGallery({ zone }) {
   const [index, setIndex] = useState(0);
-  const [id, caption] = photos[index];
-  const count = photos.length;
+  const [photo, caption] = zone.photos[index];
+  const count = zone.photos.length;
   const move = (offset) => setIndex((current) => (current + offset + count) % count);
 
   return (
     <figure className="zone-gallery">
-      <img className="zone-gallery-photo" src={images[id]} alt={caption} decoding="async" />
-      <figcaption className="zone-gallery-caption">
-        <span aria-live="polite">{caption}</span>
-        {count > 1 && (
-          <div className="zone-gallery-controls">
-            <button type="button" onClick={() => move(-1)} aria-label="Предыдущий снимок">
-              ←
-            </button>
-            <span aria-hidden="true">
-              {index + 1} / {count}
-            </span>
-            <button type="button" onClick={() => move(1)} aria-label="Следующий снимок">
-              →
-            </button>
-          </div>
-        )}
-      </figcaption>
+      <img key={photo} src={images[photo]} alt={caption} loading="lazy" decoding="async" />
+      {count > 1 && (
+        <div className="zone-gallery-controls" role="group" aria-label="Фотографии зоны">
+          <button
+            type="button"
+            className="previous"
+            onClick={() => move(-1)}
+            aria-label="Предыдущий снимок"
+          />
+          <span aria-live="polite">
+            {index + 1} / {count}
+          </span>
+          <button type="button" onClick={() => move(1)} aria-label="Следующий снимок" />
+        </div>
+      )}
+      <figcaption className="zone-photo-caption">{caption}</figcaption>
     </figure>
   );
 }
 
 function ZoneRates({ tariff }) {
   return (
-    <table className="zone-rates">
-      <caption>Тарифы зоны</caption>
-      <thead>
-        <tr>
-          <th scope="col">Период</th>
-          {Object.values(TARIFF_DAYS).map((day) => (
-            <th key={day} scope="col">
-              {day}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {TARIFF_PERIODS.map((period, index) => (
-          <tr key={period}>
-            <th scope="row">{period}</th>
-            {Object.keys(TARIFF_DAYS).map((day) => (
-              <td key={day}>{<AnimatedNumber value={tariff[day][index]} rubles />}</td>
+    <details className="zone-rates">
+      <summary>
+        Тарифы <strong>от {money(tariff.weekday[0])} / час</strong>
+      </summary>
+      <table aria-label="Стоимость игры в выбранной зоне">
+        <thead>
+          <tr>
+            <th scope="col">Период</th>
+            {Object.values(TARIFF_DAYS).map((day) => (
+              <th key={day} scope="col">
+                {day}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {TARIFF_PERIODS.map((period, index) => (
+            <tr key={period}>
+              <th scope="row">{period}</th>
+              {Object.keys(TARIFF_DAYS).map((day) => (
+                <td key={day}>{money(tariff[day][index])}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
   );
 }
 
-function ZoneDetails({ zone, booking, onClose }) {
+function ZoneDetail({ zone, booking }) {
   const tariff = tariffs.get(zone.tariff);
 
   return (
-    <Modal title={zone.name} onClose={onClose} className="zone-dialog">
-      <div className="zone-dialog-layout">
-        <ZoneGallery photos={zone.photos} />
-        <div className="zone-dialog-content">
-          <div className="zone-meta">
-            <span>{zone.floor}</span>
-            <span>{zone.capacity}</span>
-          </div>
-          <p className="zone-description">{zone.description}</p>
-          {tariff && (
-            <>
-              <section className="zone-equipment">
-                <h3>Оборудование</h3>
-                <p>{tariff.specs}</p>
-              </section>
-              <ZoneRates tariff={tariff} />
-            </>
-          )}
-          {tariff ? (
-            <a
-              className="btn zone-action"
-              href={booking.href}
-              onClick={(event) => {
-                onClose();
-                booking.onClick(event);
-              }}
-            >
-              Забронировать
-            </a>
-          ) : (
-            <a className="btn zone-action" href={zone.href} onClick={onClose}>
-              {zone.action} ↗
-            </a>
-          )}
+    <article id="zone-detail" className="zone-detail" aria-labelledby="zone-name">
+      <ZoneGallery zone={zone} />
+      <div className="zone-copy">
+        <p className="zone-meta">
+          {zone.floor} <i aria-hidden="true" /> {zone.capacity}
+        </p>
+        <h3 id="zone-name" aria-live="polite">
+          {zone.name}
+        </h3>
+        <p className="zone-description">{zone.description}</p>
+        {tariff && <p className="zone-equipment">{tariff.specs}</p>}
+        <div className="zone-actions">
+          {tariff && <ZoneRates tariff={tariff} />}
+          <a className="zone-action" {...(tariff ? booking : { href: zone.href })}>
+            {tariff ? 'Забронировать' : zone.action}
+          </a>
         </div>
       </div>
-    </Modal>
+    </article>
   );
 }
 
-const filters = [
-  ['all', 'Все пространства'],
-  ['pc', 'Игровые ПК'],
-  ['console', 'PlayStation'],
-  ['club', 'Лаунж, бар и ресепшен'],
-];
-
-function zoneType(zone) {
-  if (!zone.tariff) return 'club';
-  if (zone.name.startsWith('PlayStation')) return 'console';
-  return 'pc';
-}
-
 export function Zones({ booking }) {
-  const [selected, setSelected] = useState(null);
-  const [filter, setFilter] = useState('all');
-  const opener = useRef(null);
+  const [group, setGroup] = useState(groups[0]);
+  const [zone, setZone] = useState(group.zones[0]);
 
-  function closeDetails() {
-    const trigger = opener.current;
-    setSelected(null);
-    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+  function selectGroup(next) {
+    setGroup(next);
+    if (!next.zones.includes(zone)) setZone(next.zones[0]);
   }
 
   return (
-    <section className="s w" id="zones">
+    <section className="s w" id="zones" aria-labelledby="zones-title">
       <div className="zone-intro">
-        <h2 className="rv">
-          Игровые <span className="gr">зоны</span>
-        </h2>
+        <h2 id="zones-title">Игровые зоны</h2>
         <div className="zone-filters" role="group" aria-label="Тип пространства">
-          {filters.map(([id, label]) => (
+          {groups.map((item) => (
             <button
               type="button"
-              key={id}
-              aria-pressed={filter === id}
-              onClick={() => setFilter(id)}
+              key={item.label}
+              aria-pressed={group === item}
+              onClick={() => selectGroup(item)}
             >
-              {label}
+              {item.label}
             </button>
           ))}
         </div>
       </div>
-      <div className="zone-grid" data-filter={filter}>
-        {ZONES.map((zone, index) => {
-          const [photo, caption] = zone.photos[0];
-          const tariff = tariffs.get(zone.tariff);
-          const type = zoneType(zone);
-          const visible =
-            filter === 'all' ||
-            filter === type ||
-            (filter === 'console' && zone.name === 'Space Room');
-          return (
-            <article
-              key={zone.name}
-              className="zone-card rv"
-              data-photo-tilt=""
-              hidden={!visible}
-              style={{ '--d': `${(index % 3) * 0.06}s` }}
-            >
-              <img
-                src={images[`${photo}-thumb`]}
-                alt={caption}
-                loading="lazy"
-                decoding="async"
-                draggable={false}
-              />
-              <div className="zone-card-info">
-                <p className="zone-card-meta">
-                  {zone.floor} · {zone.capacity}
-                </p>
-                <h3>{zone.name}</h3>
-                <p className="zone-card-spec">{zone.summary}</p>
-                {tariff && (
-                  <p className="zone-card-price">
-                    от <strong>{money(tariff.weekday[0])}</strong> / час
-                  </p>
-                )}
-              </div>
+      <div className="zone-catalog">
+        <div className="zone-list" role="group" aria-label="Выбор пространства">
+          {group.zones.map((item) => {
+            const tariff = tariffs.get(item.tariff);
+            return (
               <button
-                className="zone-open"
                 type="button"
-                aria-haspopup="dialog"
-                aria-label={`Подробнее о зоне «${zone.name}»`}
-                onClick={(event) => {
-                  opener.current = event.currentTarget;
-                  setSelected(zone);
-                }}
+                key={item.name}
+                aria-pressed={zone === item}
+                aria-controls="zone-detail"
+                onClick={() => setZone(item)}
               >
-                <span aria-hidden="true">↗</span>
+                <img src={images[`${item.photos[0][0]}-thumb`]} alt="" loading="lazy" />
+                <span>
+                  <strong>{item.name}</strong>
+                  <small>{tariff ? `от ${money(tariff.weekday[0])} / час` : item.capacity}</small>
+                </span>
               </button>
-            </article>
-          );
-        })}
+            );
+          })}
+        </div>
+        <ZoneDetail key={zone.name} zone={zone} booking={booking} />
       </div>
-      {selected && <ZoneDetails zone={selected} booking={booking} onClose={closeDetails} />}
     </section>
   );
 }

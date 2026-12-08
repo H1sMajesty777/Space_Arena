@@ -1,9 +1,9 @@
 import { usePhotoTilt } from '../hooks/usePhotoTilt';
-import { useEffect, useId, useRef, useState } from 'react';
-import { imageSource } from '../api/client';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { imageSource, isPackshot } from '../api/client';
 import { MAX_QUANTITY_PER_VARIANT, money } from '../config/orders';
 import { hasOptions, unavailableLabel } from '../config/menu';
-import presentation from '../config/presentation.json';
+import { categoryRank, orderSection, ORDER_SECTIONS } from '../config/orderMenu';
 import { ItemOptionsForm } from './ItemChoices';
 
 function ItemAction({
@@ -75,8 +75,18 @@ function MenuRow({ item, value = 0, onChange, onDetails, onSave, enabled, busy, 
   return (
     <li className="order-menu-row" data-hit={hit || undefined}>
       <div className="order-menu-name">
-        <b>
-          {photo ? (
+        {isPackshot(photo) && (
+          <button
+            type="button"
+            className="order-menu-packshot"
+            onClick={() => onDetails(item)}
+            aria-label={`Фото: ${item.name}`}
+          >
+            <img src={imageSource(photo)} alt="" width="48" height="48" loading="lazy" />
+          </button>
+        )}
+        <div>
+          <b>
             <button
               type="button"
               className="name-button"
@@ -85,11 +95,9 @@ function MenuRow({ item, value = 0, onChange, onDetails, onSave, enabled, busy, 
             >
               {item.name}
             </button>
-          ) : (
-            item.name
-          )}
-        </b>
-        {item.description && <small>{item.description}</small>}
+          </b>
+          {item.description && <small>{item.description}</small>}
+        </div>
       </div>
       <span className="order-menu-leader" aria-hidden="true">
         {hit && <span className="order-menu-hit-badge">Хит</span>}
@@ -144,105 +152,136 @@ function HitPhotos({ hits, onDetails }) {
   );
 }
 
-function categoryRank(name) {
-  const rank = presentation.categories.indexOf(name);
-  return rank === -1 ? presentation.categories.length : rank;
-}
-
-function scrollBehavior() {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
-}
-
-function toolbarOffset(toolbar) {
-  const style = getComputedStyle(toolbar);
-  return style.position === 'sticky'
-    ? toolbar.offsetHeight + parseFloat(style.top)
-    : document.querySelector('.order-header').getBoundingClientRect().bottom;
-}
+const normalize = (value) => value.toLocaleLowerCase('ru').replaceAll('ё', 'е');
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+const ENERGY_DRINKS = 'Энергетики';
 
 export function Menu({ items, cart, onChange, onDetails, onSave, enabled, busy, ready }) {
-  const toolbar = useRef(null);
-  const anchor = useRef(null);
-  const strip = useRef(null);
   const catalog = useRef(null);
+  const toolbar = useRef(null);
+  const searchInput = useRef(null);
+  const filterChanged = useRef(false);
+  const sectionAnimation = useRef(null);
   usePhotoTilt(catalog);
   const [search, setSearch] = useState('');
   const [onlyAllDay, setOnlyAllDay] = useState(false);
   const [onlyAvailable, setOnlyAvailable] = useState(true);
 
-  const [currentCategory, setCurrentCategory] = useState(null);
-
-  const query = search.trim().toLocaleLowerCase('ru');
+  const sections = items.some((item) => orderSection(item.category) === 'other')
+    ? [...ORDER_SECTIONS, { id: 'other', title: 'Другие позиции' }]
+    : ORDER_SECTIONS;
+  const query = normalize(search.trim());
   const groups = new Map();
   for (const item of items) {
     if (onlyAllDay && !item.all_day) continue;
     if (onlyAvailable && unavailableLabel(item)) continue;
-    const keywords = `${item.name} ${item.description || ''} ${item.category}`.toLocaleLowerCase(
-      'ru',
-    );
-    if (!keywords.includes(query)) continue;
+    if (
+      query &&
+      !normalize(`${item.name} ${item.description || ''} ${item.category}`).includes(query)
+    )
+      continue;
     if (!groups.has(item.category)) groups.set(item.category, []);
     groups.get(item.category).push(item);
   }
-  const allCategories = [...new Set(items.map((item) => item.category))].sort(
-    (a, b) => categoryRank(a) - categoryRank(b),
-  );
-  const categories = allCategories.filter((category) => groups.has(category));
-  const active = categories.includes(currentCategory) ? currentCategory : categories[0];
+
+  const categories = [...groups.keys()].sort((a, b) => categoryRank(a) - categoryRank(b));
   const categoryKey = JSON.stringify(categories);
+  const shownSections = sections
+    .map((entry) => ({
+      ...entry,
+      categories: categories.filter((category) => orderSection(category) === entry.id),
+    }))
+    .filter(
+      (section) =>
+        section.categories.length || (ready && categories.length && section.id !== 'other'),
+    );
   const hitKey = [...groups.values()]
     .flatMap((group) =>
       group.filter((item) => item.is_hit && item.image_url).map((item) => item.id),
     )
     .join(',');
 
-  useEffect(() => {
-    const controls = toolbar.current;
-    const sections = [...catalog.current.querySelectorAll('[data-category]')];
-    let frame;
-    function update() {
-      frame = undefined;
-      if (!sections.length || !controls.offsetHeight) return;
-      const offset = toolbarOffset(controls) + 26;
-      const atToolbar = sections.filter((section) => {
-        const bounds = section.getBoundingClientRect();
-        return bounds.top <= offset && bounds.bottom > offset;
-      });
-      if (!atToolbar.length) return;
-      setCurrentCategory((previous) =>
-        atToolbar.some((section) => section.dataset.category === previous)
-          ? previous
-          : atToolbar[0].dataset.category,
+  function toolbarBottom() {
+    const headerBottom = document.querySelector('.order-header').getBoundingClientRect().bottom;
+    const toolbarHeight =
+      getComputedStyle(toolbar.current).position === 'sticky' ? toolbar.current.offsetHeight : 0;
+    return headerBottom + toolbarHeight;
+  }
+
+  function resetResultsPosition() {
+    const offset = catalog.current.getBoundingClientRect().top - toolbarBottom();
+    if (offset < 0) window.scrollBy({ top: offset, behavior: 'instant' });
+  }
+
+  function changeSearch(value) {
+    setSearch(value);
+    resetResultsPosition();
+  }
+
+  function toggleFilter(setFilter) {
+    filterChanged.current = true;
+    setFilter((checked) => !checked);
+    resetResultsPosition();
+  }
+
+  function goToSection(id) {
+    const section = document.getElementById(`order-section-${id}`);
+    if (!section) return;
+    const offset = section.getBoundingClientRect().top - toolbarBottom() - 12;
+    section.focus({ preventScroll: true });
+    const reduced = matchMedia(REDUCED_MOTION).matches;
+    const nearby = Math.abs(offset) < window.innerHeight;
+    window.scrollBy({ top: offset, behavior: !reduced && nearby ? 'smooth' : 'instant' });
+
+    sectionAnimation.current?.cancel();
+    if (reduced) return;
+    sectionAnimation.current = section.querySelector('.order-catalog-title').animate?.(
+      [
+        { opacity: 0.55, translate: '0 10px' },
+        { opacity: 1, translate: '0 0' },
+      ],
+      { duration: 360, easing: 'cubic-bezier(.2,.8,.2,1)' },
+    );
+  }
+
+  useLayoutEffect(() => {
+    if (!filterChanged.current) return;
+    filterChanged.current = false;
+    if (matchMedia(REDUCED_MOTION).matches || !Element.prototype.animate) return;
+
+    const visibleTop = toolbarBottom();
+    const dock = document.querySelector('.order-dock');
+    const visibleBottom = dock?.offsetHeight
+      ? dock.getBoundingClientRect().top
+      : window.innerHeight;
+    const rows = [
+      ...catalog.current.querySelectorAll('.order-menu-row, .order-section-empty, .order-empty'),
+    ];
+    const animations = rows
+      .filter((row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return bottom > visibleTop && top < visibleBottom;
+      })
+      .slice(0, 8)
+      .map((row, index) =>
+        row.animate(
+          [
+            { opacity: 0.52, translate: `${index % 2 ? 14 : -14}px 9px` },
+            { opacity: 1, translate: '0 0' },
+          ],
+          {
+            duration: 280,
+            delay: index * 18,
+            easing: 'cubic-bezier(.2,.8,.2,1)',
+            fill: 'backwards',
+          },
+        ),
       );
-    }
-    function schedule() {
-      frame ??= requestAnimationFrame(update);
-    }
-    const observer = new ResizeObserver(schedule);
-    observer.observe(controls);
-    observer.observe(catalog.current);
-    window.addEventListener('scroll', schedule, { passive: true });
-    schedule();
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('scroll', schedule);
-      cancelAnimationFrame(frame);
-    };
-  }, [categoryKey]);
+    return () => animations.forEach((animation) => animation.cancel());
+  }, [onlyAvailable, onlyAllDay]);
 
   useEffect(() => {
-    const list = strip.current;
-    const selected = list.querySelector('[aria-current]');
-    if (!selected || !list.offsetWidth || list.scrollWidth <= list.clientWidth) return;
-    const { left, right } = selected.getBoundingClientRect();
-    const bounds = list.getBoundingClientRect();
-    if (left < bounds.left + 10 || right > bounds.right - 10) {
-      list.scrollBy({ left: left - bounds.left - (list.clientWidth - selected.offsetWidth) / 2 });
-    }
-  }, [active]);
-
-  useEffect(() => {
-    if (!('IntersectionObserver' in window) || scrollBehavior() === 'instant') return;
+    if (!('IntersectionObserver' in window) || matchMedia(REDUCED_MOTION).matches) return;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const { isIntersecting, target } of entries) {
@@ -263,118 +302,139 @@ export function Menu({ items, cart, onChange, onDetails, onSave, enabled, busy, 
     return () => observer.disconnect();
   }, [categoryKey, hitKey]);
 
-  function jumpTo(index) {
-    const target = document.getElementById(`order-category-${index}`);
-    if (!target) return;
-    setCurrentCategory(target.dataset.category);
-    window.scrollTo({
-      top:
-        target.getBoundingClientRect().top + window.scrollY - toolbarOffset(toolbar.current) - 16,
-      behavior: scrollBehavior(),
-    });
+  function openItem(item) {
+    onDetails(
+      item,
+      groups.get(item.category).map((entry) => entry.id),
+    );
   }
 
-  function resetResultsPosition() {
-    const top = anchor.current.getBoundingClientRect().top;
-    const headerBottom = document.querySelector('.order-header').getBoundingClientRect().bottom;
-    if (top < headerBottom) {
-      window.scrollTo({ top: window.scrollY + top - headerBottom, behavior: 'instant' });
-    }
+  function renderCategory(category) {
+    const group = groups.get(category);
+    const hits = group.filter((item) => item.is_hit && item.image_url);
+    const sectionClosed = group.every((item) => item.unavailable_reason === 'kitchen_closed');
+    return (
+      <section
+        className="mc order-menu-section"
+        data-category={category}
+        key={category}
+        id={`order-category-${category}`}
+        aria-labelledby={`order-category-heading-${category}`}
+      >
+        <div className="ms gl order-menu-panel">
+          <header className="mh2">
+            <h3 id={`order-category-heading-${category}`}>{category}</h3>
+            {group.every((item) => item.all_day) && <em>24/7</em>}
+            {sectionClosed && <span className="order-section-closed">Кухня закрыта</span>}
+          </header>
+          <ul>
+            {group.map((item) => (
+              <MenuRow
+                key={item.id}
+                item={item}
+                value={cart[item.id]?.quantity}
+                onDetails={openItem}
+                {...{ onChange, onSave, enabled, busy, sectionClosed }}
+              />
+            ))}
+          </ul>
+        </div>
+        {hits.length > 0 && <HitPhotos hits={hits} onDetails={openItem} />}
+      </section>
+    );
   }
 
   return (
-    <>
-      <div id="order-menu" ref={anchor} tabIndex={-1} />
+    <div id="order-menu" tabIndex={-1} className="order-menu-shell">
       <div className="bar order-toolbar" ref={toolbar}>
-        <div className="w">
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-              resetResultsPosition();
-            }}
-            placeholder="Найти блюдо…"
-            aria-label="Поиск по меню"
-          />
-          <nav className="chs order-menu-chips" aria-label="Разделы и фильтры меню" ref={strip}>
-            <button
-              type="button"
-              className={onlyAllDay ? 'on' : undefined}
-              aria-pressed={onlyAllDay}
-              onClick={() => {
-                setOnlyAllDay(!onlyAllDay);
-                resetResultsPosition();
-              }}
-            >
-              Круглосуточно
-            </button>
-            {categories.map((category, index) => (
+        <div className="w order-search-controls">
+          <div className="order-search-field" role="search" aria-label="Меню">
+            <span className="order-search-icon" aria-hidden="true" />
+            <input
+              ref={searchInput}
+              type="search"
+              value={search}
+              onChange={(event) => changeSearch(event.target.value)}
+              placeholder="Поиск по меню"
+              aria-label="Поиск по меню"
+            />
+            {search && (
               <button
                 type="button"
-                key={category}
-                aria-current={active === category ? 'location' : undefined}
-                onClick={() => jumpTo(index)}
+                className="order-search-clear"
+                aria-label="Очистить поиск"
+                onClick={() => {
+                  changeSearch('');
+                  searchInput.current.focus({ preventScroll: true });
+                }}
               >
-                {category}
+                ×
               </button>
-            ))}
+            )}
+          </div>
+          <div className="order-menu-filters" role="group" aria-label="Фильтры меню">
             <button
               type="button"
-              className={onlyAvailable ? 'on' : undefined}
               aria-pressed={onlyAvailable}
-              onClick={() => {
-                setOnlyAvailable(!onlyAvailable);
-                resetResultsPosition();
-              }}
+              onClick={() => toggleFilter(setOnlyAvailable)}
             >
-              Можно заказать
+              Доступно сейчас
             </button>
-          </nav>
+            <button
+              type="button"
+              aria-pressed={onlyAllDay}
+              onClick={() => toggleFilter(setOnlyAllDay)}
+            >
+              24/7
+            </button>
+          </div>
+          {ready && categories.length > 0 && (
+            <nav className="order-section-links" aria-label="Разделы меню">
+              {ORDER_SECTIONS.map(({ id, title }) => (
+                <button key={id} type="button" onClick={() => goToSection(id)}>
+                  {title}
+                </button>
+              ))}
+            </nav>
+          )}
         </div>
       </div>
       <div className="w order-catalog" ref={catalog}>
-        <div className="mg order-menu-columns" hidden={!categories.length}>
-          {categories.map((category, index) => {
-            const group = groups.get(category);
-            const hits = group.filter((item) => item.is_hit && item.image_url);
-            const sectionClosed = group.every(
-              (item) => item.unavailable_reason === 'kitchen_closed',
-            );
-            const number = String(allCategories.indexOf(category) + 1).padStart(2, '0');
-            return (
-              <section
-                className="mc order-menu-section"
-                data-category={category}
-                key={category}
-                id={`order-category-${index}`}
-                aria-labelledby={`order-category-heading-${index}`}
-              >
-                <div className="ms gl order-menu-panel">
-                  <header className="mh2">
-                    <span className="no" aria-hidden="true">
-                      {number}
-                    </span>
-                    <h2 id={`order-category-heading-${index}`}>{category}</h2>
-                    {group.every((item) => item.all_day) && <em>24/7</em>}
-                    {sectionClosed && <span className="order-section-closed">Кухня закрыта</span>}
-                  </header>
-                  <ul>
-                    {group.map((item) => (
-                      <MenuRow
-                        key={item.id}
-                        item={item}
-                        value={cart[item.id]?.quantity}
-                        {...{ onChange, onDetails, onSave, enabled, busy, sectionClosed }}
-                      />
-                    ))}
-                  </ul>
-                </div>
-                {hits.length > 0 && <HitPhotos hits={hits} onDetails={onDetails} />}
-              </section>
-            );
-          })}
-        </div>
+        {shownSections.map(({ id, title, categories }) => (
+          <section
+            className="order-catalog-group"
+            id={`order-section-${id}`}
+            aria-labelledby={`order-section-heading-${id}`}
+            tabIndex={-1}
+            key={id}
+          >
+            <h2 className="order-catalog-title" id={`order-section-heading-${id}`}>
+              {title}
+            </h2>
+            {!categories.length && (
+              <p className="order-section-empty">Нет позиций по текущему поиску и фильтрам.</p>
+            )}
+            <div
+              className={`mg order-menu-columns${id === 'club-drinks' ? ' order-drink-columns' : ''}`}
+              hidden={!categories.length}
+            >
+              {id === 'club-drinks' ? (
+                <>
+                  <div className="order-drink-column">
+                    {categories
+                      .filter((category) => category !== ENERGY_DRINKS)
+                      .map(renderCategory)}
+                  </div>
+                  <div className="order-drink-column">
+                    {categories.includes(ENERGY_DRINKS) && renderCategory(ENERGY_DRINKS)}
+                  </div>
+                </>
+              ) : (
+                categories.map(renderCategory)
+              )}
+            </div>
+          </section>
+        ))}
         {ready && !categories.length && (
           <div className="order-panel order-empty">
             <h2>Ничего не найдено</h2>
@@ -394,6 +454,6 @@ export function Menu({ items, cart, onChange, onDetails, onSave, enabled, busy, 
           </div>
         )}
       </div>
-    </>
+    </div>
   );
 }

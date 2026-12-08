@@ -1,0 +1,113 @@
+#menuv .public-menu-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  mask-image: none;
+}
+
+#menuv .public-menu-section {
+  padding-top: clamp(24px, 5vw, 56px);
+}
+
+#menuv .public-menu-section + .public-menu-section {
+  border-top: 1px solid var(--ln);
+}
+
+#menuv .public-menu-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 20px;
+}
+
+#menuv .public-menu-section-heading h2 {
+  font: 700 clamp(22px, 4vw, 34px) var(--hd);
+}
+
+#menuv .public-menu-section-heading p {
+  color: var(--mu);
+}
+
+#menuv .public-menu-category-links {
+  justify-content: flex-start;
+  gap: 4px 12px;
+  margin-top: 12px;
+}
+
+#menuv .public-menu-category-links button {
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  padding: 5px 8px;
+  color: var(--mu);
+  font:
+    700 13px Manrope,
+    system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+
+#menuv .public-menu-category-links button:hover {
+  color: #fff;
+  text-decoration: underline;
+  transform: none;
+}
+
+#menuv .public-menu-section .mg {
+  padding-top: 20px;
+}
+
+#menuv .ms li:has(.public-menu-packshot) {
+  align-items: center;
+}
+
+#menuv .public-menu-packshot {
+  display: block;
+  flex: none;
+  width: clamp(44px, 8vw, 60px);
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #fff;
+}
+
+#menuv .ms li:has(.public-menu-packshot) > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#menuv .ms li:has(.public-menu-packshot) s {
+  transform: none;
+}
+
+@media (min-width: 1100px) {
+  #menuv #bar-snacks .mg {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+@media (max-width: 820px) {
+  #menuv .public-menu-section-links {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0;
+    overflow: visible;
+    mask-image: none;
+  }
+
+  #menuv .public-menu-section-links button {
+    padding-inline: 5px;
+    white-space: normal;
+  }
+
+  #menuv .public-menu-category-links button {
+    min-height: var(--mobile-control-height);
+  }
+}

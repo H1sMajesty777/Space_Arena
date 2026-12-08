@@ -3,6 +3,7 @@ import { imageSource } from '../api/client';
 import { MAX_ORDER_LINES, MAX_QUANTITY_PER_VARIANT, money } from '../config/orders';
 import { hasOptions } from '../config/menu';
 import { ItemOptionsForm, SelectionSummary } from './ItemChoices';
+import { CheckoutRecommendations } from './CheckoutRecommendations';
 
 function CartRow({ row, canEdit, revision, onQuantityChange, onEdit, onSave }) {
   const { current, item, quantity, selection, unavailable, needsReview } = row;
@@ -86,6 +87,7 @@ function CartRow({ row, canEdit, revision, onQuantityChange, onEdit, onSave }) {
 }
 
 export function Checkout({
+  items,
   rows,
   total,
   quantity,
@@ -99,6 +101,7 @@ export function Checkout({
   onSubmit,
   onQuantityChange,
   onEdit,
+  onDetails,
   onSave,
   onRemoveUnavailable,
 }) {
@@ -139,6 +142,13 @@ export function Checkout({
             </button>
           )}
         </section>
+        <CheckoutRecommendations
+          items={items}
+          rows={rows}
+          canAdd={canEdit && rows.length < MAX_ORDER_LINES}
+          onAdd={onQuantityChange}
+          onDetails={onDetails}
+        />
         <form
           className="order-panel checkout-fields club-form"
           aria-labelledby="checkout-fields"

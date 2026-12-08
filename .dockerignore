@@ -6,6 +6,9 @@ frontend/public/theme/selected.js
 frontend/public/theme/.selected-*.tmp
 backend/*
 !backend/club-settings.json
+!backend/app/
+backend/app/*
+!backend/app/club_menu.json
 agent
 banner
 docs

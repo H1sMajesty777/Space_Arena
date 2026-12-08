@@ -37,7 +37,7 @@ function Footer({ booking }) {
           </a>
           <p>Компьютерный клуб в Москве</p>
           <a className="ft-book" {...booking}>
-            Забронировать <span aria-hidden="true">↗</span>
+            Забронировать
           </a>
         </div>
 
@@ -61,7 +61,7 @@ function Footer({ booking }) {
               {contacts.phone}
             </a>
             <a className="ft-telegram" href={telegram} target="_blank" rel="noopener">
-              Telegram <span aria-hidden="true">↗</span>
+              Telegram
             </a>
             <p className="ft-address">{contacts.address}</p>
             <p className="ft-hours">{contacts.hours}</p>
@@ -145,7 +145,7 @@ export function PublicPage() {
             ))}
           </nav>
           <a className="btn s o header-menu" href="#menu">
-            Меню ✦
+            Меню
           </a>
           <a className="btn s header-booking" {...booking}>
             Забронировать
