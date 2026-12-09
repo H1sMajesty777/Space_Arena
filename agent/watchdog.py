@@ -15,6 +15,9 @@ from diagnostics import record_event
 
 
 EXIT_SETUP_REQUIRED = 78
+RESTART_DELAY_SECONDS = 2
+MAX_RESTART_DELAY_SECONDS = 60
+STABLE_RUN_SECONDS = 120
 DISABLED = Path(os.environ["LOCALAPPDATA"]) / "SpaceArena" / "banner-disabled"
 AGENT = Path(__file__).resolve().with_name("agent.py")
 
@@ -58,7 +61,9 @@ def supervise(configure=False):
             command = [sys.executable, str(AGENT)]
             if configure:
                 command.append("--configure")
+            delay = RESTART_DELAY_SECONDS
             while not DISABLED.exists():
+                started = time.monotonic()
                 exit_code = run_agent(command)
                 if exit_code == EXIT_SETUP_REQUIRED:
                     return EXIT_SETUP_REQUIRED
@@ -66,7 +71,16 @@ def supervise(configure=False):
                     return
                 record_event("watchdog_restart", code=exit_code & 0xFFFFFFFF)
                 command = command[:2]
-                time.sleep(2)
+                now = time.monotonic()
+                if now - started >= STABLE_RUN_SECONDS:
+                    delay = RESTART_DELAY_SECONDS
+                retry_at = now + delay
+                while not DISABLED.exists():
+                    remaining = retry_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.5, remaining))
+                delay = min(MAX_RESTART_DELAY_SECONDS, delay * 2)
         finally:
             win32event.ReleaseMutex(mutex)
     finally:

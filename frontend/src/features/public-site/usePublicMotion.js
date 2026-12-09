@@ -8,7 +8,6 @@ export function usePublicMotion(root) {
     const page = root.current;
     const compact = matchMedia(COMPACT_EFFECTS);
     const reduced = matchMedia(REDUCED_MOTION);
-    const progress = page.querySelector('#pg');
     const targets = page.querySelectorAll('.rv, .scatter');
     const cards = page.querySelectorAll('[data-tilt]');
     const buttons = Array.from(page.querySelectorAll('[data-m]'));
@@ -86,10 +85,7 @@ export function usePublicMotion(root) {
     }
 
     function onScroll() {
-      if (reduced.matches) return;
-      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      progress.style.transform = `scaleX(${window.scrollY / maxScroll})`;
-      if (compact.matches) return;
+      if (reduced.matches || compact.matches) return;
       for (const element of parallax) {
         const box = element.getBoundingClientRect();
         if (box.bottom < -200 || box.top > window.innerHeight + 200) continue;

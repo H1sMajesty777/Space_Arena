@@ -1,5 +1,6 @@
 import { usePhotoTilt } from '../hooks/usePhotoTilt';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ScrollProgress } from '../components/ScrollProgress';
 import { Sky } from '../components/Sky';
 import { SiteBrand } from '../components/SiteBrand';
 import { contacts } from '../features/public-site/contacts';
@@ -126,7 +127,7 @@ export function PublicPage() {
   return (
     <div ref={root}>
       <Sky className="space-sky" cursorGlow />
-      <div id="pg" aria-hidden="true" />
+      <ScrollProgress />
       <header className="hd" ref={header}>
         <div className="w hi">
           <a className="header-brand" href="#home" aria-label="SPACE ARENA">

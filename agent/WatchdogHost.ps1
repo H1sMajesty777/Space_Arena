@@ -40,7 +40,9 @@ try {
     if ($Configure) {
         $arguments += ' --configure'
     }
+    $delay = 1
     while (-not [IO.File]::Exists($disabled)) {
+        $uptime = [Diagnostics.Stopwatch]::StartNew()
         $process = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
         try {
             $process.WaitForExit()
@@ -51,7 +53,14 @@ try {
             $process.Dispose()
         }
         $arguments = '"' + $watchdog + '"'
-        Start-Sleep -Milliseconds 1000
+        if ($uptime.Elapsed.TotalSeconds -ge 120) {
+            $delay = 1
+        }
+        $pause = [Diagnostics.Stopwatch]::StartNew()
+        while ($pause.Elapsed.TotalSeconds -lt $delay -and -not [IO.File]::Exists($disabled)) {
+            Start-Sleep -Milliseconds 250
+        }
+        $delay = [Math]::Min(60, $delay * 2)
     }
 } finally {
     if ($ownsMutex) {

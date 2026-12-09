@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ScrollProgress } from './components/ScrollProgress';
 import { Sky } from './components/Sky';
 import './styles/winter.css';
 
@@ -26,10 +27,11 @@ class PageErrorBoundary extends Component {
   }
 }
 
-export function mountClubPage(Page, { cursorGlow = false } = {}) {
+export function mountClubPage(Page, { cursorGlow = false, scrollProgress = false } = {}) {
   createRoot(document.getElementById('root')).render(
     <PageErrorBoundary>
       <Sky cursorGlow={cursorGlow} />
+      {scrollProgress && <ScrollProgress />}
       <Page />
     </PageErrorBoundary>,
   );

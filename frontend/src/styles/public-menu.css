@@ -61,6 +61,24 @@
   padding-top: 20px;
 }
 
+#menuv .public-menu-column {
+  display: contents;
+}
+
+@media (min-width: 900px) {
+  #menuv #club-drinks .mg {
+    display: grid;
+    column-count: auto;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    align-items: start;
+  }
+
+  #menuv #club-drinks .public-menu-column:not([hidden]) {
+    display: block;
+  }
+}
+
 #menuv .ms li:has(.public-menu-packshot) {
   align-items: center;
 }

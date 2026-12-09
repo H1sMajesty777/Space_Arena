@@ -90,11 +90,19 @@ export function PublicMenu({ hidden, header }) {
         ...category,
         allDay,
         id: `${section.id}-${index}`,
+        index,
         items,
         visible: items.some((item) => item.visible),
       };
     });
-    return { ...section, categories, visible: categories.some((category) => category.visible) };
+    const columns =
+      section.id === 'club-drinks'
+        ? [
+            categories.filter(({ title }) => title !== 'Энергетики'),
+            categories.filter(({ title }) => title === 'Энергетики'),
+          ]
+        : [categories];
+    return { ...section, columns, visible: categories.some((category) => category.visible) };
   });
 
   function scrollToMenuBlock(id) {
@@ -178,7 +186,7 @@ export function PublicMenu({ hidden, header }) {
       </div>
 
       <div className="w">
-        {sections.map(({ id, title, visible, allDay, categories }) => (
+        {sections.map(({ id, title, visible, allDay, columns }) => (
           <section
             className="public-menu-section"
             id={id}
@@ -191,7 +199,7 @@ export function PublicMenu({ hidden, header }) {
               {id === 'guliani-menu' && <p>Кухня {PUBLIC_KITCHEN_HOURS}</p>}
             </header>
             <nav className="chs public-menu-category-links" aria-label={`Категории: ${title}`}>
-              {categories.map((category) => (
+              {columns.flat().map((category) => (
                 <button
                   type="button"
                   key={category.id}
@@ -203,41 +211,54 @@ export function PublicMenu({ hidden, header }) {
               ))}
             </nav>
             <div className="mg">
-              {categories.map((category, index) => (
-                <div className="mc" id={category.id} key={category.id} hidden={!category.visible}>
-                  <section
-                    className="ms gl rv"
-                    data-g=""
-                    style={{ '--d': `${(index % 2) * 0.1}s` }}
-                  >
-                    <div className="mh2">
-                      <h3>{category.title}</h3>
-                      {category.allDay && !allDay && <em>24/7</em>}
+              {columns.map((column, index) => (
+                <div
+                  className="public-menu-column"
+                  key={index}
+                  hidden={!column.some((category) => category.visible)}
+                >
+                  {column.map((category) => (
+                    <div
+                      className="mc"
+                      id={category.id}
+                      key={category.id}
+                      hidden={!category.visible}
+                    >
+                      <section
+                        className="ms gl rv"
+                        data-g=""
+                        style={{ '--d': `${(category.index % 2) * 0.1}s` }}
+                      >
+                        <div className="mh2">
+                          <h3>{category.title}</h3>
+                          {category.allDay && !allDay && <em>24/7</em>}
+                        </div>
+                        <ul>
+                          {category.items.map(({ name, note, price, photo, visible }) => (
+                            <li key={`${name}|${note}`} hidden={!visible}>
+                              {photo && (
+                                <img
+                                  className="public-menu-packshot"
+                                  src={images[photo] ?? `/${photo}`}
+                                  alt=""
+                                  width="60"
+                                  height="60"
+                                  loading="lazy"
+                                />
+                              )}
+                              <div>
+                                <b>{name}</b>
+                                {note && <small>{note}</small>}
+                              </div>
+                              <s />
+                              <span>{price} ₽</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                      <PhotoScatter photos={category.photos ?? []} categoryIndex={category.index} />
                     </div>
-                    <ul>
-                      {category.items.map(({ name, note, price, photo, visible }) => (
-                        <li key={`${name}|${note}`} hidden={!visible}>
-                          {photo && (
-                            <img
-                              className="public-menu-packshot"
-                              src={images[photo] ?? `/${photo}`}
-                              alt=""
-                              width="60"
-                              height="60"
-                              loading="lazy"
-                            />
-                          )}
-                          <div>
-                            <b>{name}</b>
-                            {note && <small>{note}</small>}
-                          </div>
-                          <s />
-                          <span>{price} ₽</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                  <PhotoScatter photos={category.photos ?? []} categoryIndex={index} />
+                  ))}
                 </div>
               ))}
             </div>

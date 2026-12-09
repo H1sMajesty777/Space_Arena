@@ -25,11 +25,11 @@ html {
   height: 100%;
 }
 
-html.public-site {
+.scroll-progress-page {
   scrollbar-width: none;
 }
 
-html.public-site::-webkit-scrollbar {
+.scroll-progress-page::-webkit-scrollbar {
   display: none;
 }
 
@@ -156,7 +156,7 @@ a {
   z-index: 60;
 }
 
-#pg {
+.scroll-progress {
   position: fixed;
   top: env(safe-area-inset-top,0px);
   left: 0;
@@ -165,6 +165,7 @@ a {
   transform-origin: 0 50%;
   transform: scaleX(0);
   background: linear-gradient(90deg,var(--p),var(--pk));
+  pointer-events: none;
   z-index: 70;
 }
 

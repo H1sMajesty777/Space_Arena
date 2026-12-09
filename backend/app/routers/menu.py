@@ -16,6 +16,7 @@ router = APIRouter()
 
 MENU_CACHE_KEY = "menu:all:v6"
 MENU_CACHE_SECONDS = 15
+CLUB_PHOTO_REVISION = "guliani-v1"
 REQUIRED_ITEM_FIELDS = ("name", "price", "category", "all_day", "sort_order", "is_hit")
 
 
@@ -43,6 +44,10 @@ async def get_menu(db: AsyncSession = Depends(get_db)):
     # Время кухни проверяется после чтения кеша, чтобы карточки обновились на границе расписания.
     kitchen_open = kitchen_is_open()
     for item in items:
+        # Новый адрес позволяет уже открывавшим меню браузерам получить обновлённое фото.
+        photo = item.image_url
+        if photo and photo.lstrip("/").startswith("assets/packshots/club/") and "?" not in photo and "#" not in photo:
+            item.image_url = f"{photo}?v={CLUB_PHOTO_REVISION}"
         if not item.is_available:
             item.unavailable_reason = "sold_out"
         elif not item.all_day and not kitchen_open:

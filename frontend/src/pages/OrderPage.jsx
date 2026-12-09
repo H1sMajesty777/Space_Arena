@@ -243,8 +243,9 @@ export function OrderPage() {
   const hasBlocked = rows.some(
     (row) => row.unavailable || row.needsReview || row.quantity > MAX_QUANTITY_PER_VARIANT,
   );
-  const orderEnabled =
-    ORDERING_ENABLED && Boolean(table && online && (!session?.visit_id || sharedCart));
+  // const orderEnabled =
+  //   ORDERING_ENABLED && Boolean(table && online && (!session?.visit_id || sharedCart));
+  const orderEnabled = false;
   const canEdit = orderEnabled && !sending && !cartBusy;
   const canSubmit = canEdit && !hasBlocked && rows.length > 0 && rows.length <= MAX_ORDER_LINES;
   const editingRow = view.name === 'item' && view.rowKey;

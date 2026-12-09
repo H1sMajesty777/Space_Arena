@@ -9,7 +9,6 @@ import sys
 import threading
 import time
 import tkinter as tk
-from ctypes.wintypes import MSG
 from datetime import datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -27,11 +26,11 @@ import win32crypt
 import win32event
 import win32gui
 import win32process
-import win32ts
+import win32service
 import winerror
 from win32com.shell import shell
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot, qVersion
-from PySide6.QtWebEngineCore import QWebEngineLoadingInfo, QWebEnginePage
+from PySide6.QtWebEngineCore import QWebEngineLoadingInfo, QWebEnginePage, QWebEngineScript
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
@@ -49,15 +48,19 @@ BANNER_BOTTOM_PERCENT = 59.0
 
 # Полноэкранный режим и разблокировка Windows.
 FULLSCREEN_CHECK_INTERVAL_MS = 250
+STARTUP_DESKTOP_SETTLE_SECONDS = 15
 UNLOCK_REPLAY_DELAY_MS = 350
 OVERLAY_SETTLE_DELAY_SECONDS = 5  # Завершить заставку и приостановить анимацию.
 OVERLAY_DISCARD_DELAY_SECONDS = 60  # Скрыть баннер и выгрузить его страницу.
+RENDERER_RETRY_SECONDS = 5
 
 # Связь с сервером и обновление QR. Срок действия ссылки задаёт сервер.
 API_TIMEOUT_SECONDS = 15
 POLL_TIMEOUT_SECONDS = 5
-API_POLL_INTERVAL_SECONDS = 30
+API_POLL_INTERVAL_SECONDS = 60
 FIRST_RECONNECT_DELAY_SECONDS = 2
+MAX_RECONNECT_DELAY_SECONDS = 30
+RESTART_POLL_INTERVAL_SECONDS = 30
 QR_REFRESH_BEFORE_EXPIRY_SECONDS = 60
 
 # Открытие заказа в развёрнутом окне браузера по умолчанию.
@@ -67,6 +70,7 @@ BROWSER_WINDOW_CHECK_INTERVAL_SECONDS = 0.1
 
 # Служебные пути и идентификаторы Windows.
 DEVICE_SETTINGS_PATH = Path(os.environ["LOCALAPPDATA"]) / "SpaceArena" / "device.bin"
+POLL_STAMP_PATH = DEVICE_SETTINGS_PATH.with_name("last-api-poll")
 BANNER_DIRECTORY = Path(__file__).resolve().parent / "banner"
 BANNER_CACHE = DEVICE_SETTINGS_PATH.with_name("banner-updates")
 BANNER_UPDATE_PREFIX = "/_banner/"
@@ -75,9 +79,6 @@ BANNER_BIND_HOST = "127.0.0.1"  # Страница баннера доступн
 PROFILE_ID = hashlib.sha256(os.path.normcase(str(DEVICE_SETTINGS_PATH)).encode()).hexdigest()
 AGENT_MUTEX_NAME = rf"Global\SpaceArenaOrdersAgent-{PROFILE_ID}"
 
-WM_WTSSESSION_CHANGE = 0x02B1
-WTS_SESSION_LOCK = 0x7
-WTS_SESSION_UNLOCK = 0x8
 ASSOCF_IS_PROTOCOL = 0x1000
 ASSOCSTR_EXECUTABLE = 2
 
@@ -235,18 +236,31 @@ def valid_origin(url):
     )
 
 
-def load_config(root):
+def load_config():
+    unreadable = False
     if DEVICE_SETTINGS_PATH.exists() and "--configure" not in sys.argv:
         try:
             encrypted = DEVICE_SETTINGS_PATH.read_bytes()
             _, payload = win32crypt.CryptUnprotectData(encrypted, None, None, None, 0)
             return json.loads(payload)
         except Exception:
+            unreadable = True
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        if unreadable:
             messagebox.showerror(
                 "SPACE ARENA",
                 "Не удалось прочитать настройки устройства. Настройте подключение заново.",
+                parent=root,
             )
-    return enroll_device(root)
+        return enroll_device(root)
+    except Exception as issue:
+        messagebox.showerror("Настройка SPACE ARENA", str(issue), parent=root)
+        return None
+    finally:
+        root.destroy()
 
 
 def enroll_device(root):
@@ -282,7 +296,26 @@ def enroll_device(root):
     return config
 
 
-def update_guest_link(config, current, stop, notify, banner_report, diagnostics, rollouts):
+def restart_poll_delay():
+    try:
+        elapsed = (time.monotonic_ns() - int(POLL_STAMP_PATH.read_text(encoding="ascii"))) / 1e9
+    except (OSError, ValueError):
+        return 0
+    if elapsed < 0:
+        return 0  # Windows was restarted.
+    return max(0, RESTART_POLL_INTERVAL_SECONDS - elapsed)
+
+
+def remember_poll_attempt():
+    try:
+        pending = POLL_STAMP_PATH.with_suffix(".tmp")
+        pending.write_text(str(time.monotonic_ns()), encoding="ascii")
+        pending.replace(POLL_STAMP_PATH)
+    except OSError:
+        logging.debug("Could not save the last device API attempt", exc_info=True)
+
+
+def update_guest_link(config, current, stop, poll_ready, notify, banner_report, diagnostics, rollouts):
     """Делает один запрос за проверку, в том числе при смене версии доступа."""
     opener = build_opener(NoRedirect())
     origin = config["origin"]
@@ -309,7 +342,12 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
             if not stop.is_set():
                 notify()
 
-    while not stop.is_set():
+    if stop.wait(restart_poll_delay()):
+        return
+    while True:
+        poll_ready.wait()
+        if stop.is_set():
+            return
         delay = API_POLL_INTERVAL_SECONDS
         reconnect = False
         try:
@@ -326,6 +364,10 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
             request = Request(origin + path, headers={
                 **headers, "X-Space-Arena-Banner-Report": report, "X-Space-Arena-Agent": packet,
             })
+            if not poll_ready.is_set() or stop.is_set():
+                delay = 0
+                continue
+            remember_poll_attempt()
             before_request = time.monotonic()
             with opener.open(request, timeout=POLL_TIMEOUT_SECONDS) as response:
                 result = json.load(response)
@@ -382,7 +424,7 @@ def update_guest_link(config, current, stop, notify, banner_report, diagnostics,
         finally:
             if reconnect:
                 delay = reconnect_delay
-                reconnect_delay = min(API_POLL_INTERVAL_SECONDS, reconnect_delay * 2)
+                reconnect_delay = min(MAX_RECONNECT_DELAY_SECONDS, reconnect_delay * 2)
             stop.wait(delay)
 
 
@@ -392,30 +434,46 @@ def lower_overlay(handle):
     win32gui.SetWindowPos(handle, win32con.HWND_BOTTOM, 0, 0, 0, 0, flags)
 
 
-def foreground_is_fullscreen(handle):
+def input_desktop_is_available():
+    try:
+        desktop = win32service.OpenInputDesktop(0, False, win32con.DESKTOP_READOBJECTS)
+        try:
+            return win32service.GetUserObjectInformation(desktop, win32con.UOI_NAME) == "Default"
+        finally:
+            desktop.CloseDesktop()
+    except pywintypes.error:
+        return False
+
+
+def foreground_state(handle):
     foreground = win32gui.GetForegroundWindow()
-    if not foreground or foreground == handle or win32gui.IsIconic(foreground):
-        return False
-    if win32gui.GetClassName(foreground) in {"Progman", "WorkerW", "Shell_TrayWnd"}:
-        return False
-    style = win32gui.GetWindowLong(foreground, win32con.GWL_STYLE)
-    has_title_bar = (style & win32con.WS_CAPTION) == win32con.WS_CAPTION
-    if style & win32con.WS_MAXIMIZE and has_title_bar:
-        return False
+    if not foreground:
+        return "desktop" if win32gui.FindWindow("Shell_TrayWnd", None) else "waiting"
+    if foreground == handle or win32gui.IsIconic(foreground):
+        return "desktop"
+    window_class = win32gui.GetClassName(foreground)
+    if window_class in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+        return "desktop"
     monitor = win32api.MonitorFromWindow(handle, win32con.MONITOR_DEFAULTTONEAREST)
     screen_left, screen_top, screen_right, screen_bottom = win32api.GetMonitorInfo(monitor)["Monitor"]
     left, top, right, bottom = win32gui.GetWindowRect(foreground)
-    return left <= screen_left and top <= screen_top and right >= screen_right and bottom >= screen_bottom
+    covers_screen = left <= screen_left and top <= screen_top and right >= screen_right and bottom >= screen_bottom
+    if not covers_screen:
+        return "desktop"
+    # LANGAME's WPF window can cover the screen while the Windows input desktop is still Default.
+    if window_class.startswith("HwndWrapper[LanGameService.exe;"):
+        return "langame_locked"
+    style = win32gui.GetWindowLong(foreground, win32con.GWL_STYLE)
+    has_title_bar = (style & win32con.WS_CAPTION) == win32con.WS_CAPTION
+    return "desktop" if style & win32con.WS_MAXIMIZE and has_title_bar else "fullscreen"
 
 
 class SessionOverlay(QWebEngineView):
-    session_lock_changed = Signal(bool)
     guest_link_changed = Signal()
     banner_update_ready = Signal(str)
 
     def __init__(self, current, local_origin, banner_report):
         super().__init__()
-        self._session_handle = None
         self._guest_link = current
         self._local_origin = local_origin
         self._banner_report = banner_report
@@ -423,17 +481,37 @@ class SessionOverlay(QWebEngineView):
         self._loading_banner = None
         self._pending_banner = None
         self._banner_url = QUrl()
+        self._renderer_retry_at = None
         self._shutting_down = False
+        self.add_interaction_rules()
         self.guest_link_changed.connect(self.sync_guest_link, Qt.ConnectionType.QueuedConnection)
         self.banner_update_ready.connect(self.queue_banner, Qt.ConnectionType.QueuedConnection)
         self.page().loadingChanged.connect(self.on_banner_loading_changed)
         self.page().renderProcessTerminated.connect(self.on_renderer_terminated)
 
+    def add_interaction_rules(self):
+        script = QWebEngineScript()
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        script.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
+        script.setSourceCode("""
+            const preventDefault = event => event.preventDefault();
+            document.addEventListener("selectstart", preventDefault, true);
+            document.addEventListener("dragstart", preventDefault, true);
+            document.addEventListener("DOMContentLoaded", () => {
+                const style = document.createElement("style");
+                style.textContent = "* { user-select: none !important; -webkit-user-drag: none; }";
+                document.head.append(style);
+            }, { once: true });
+        """)
+        self.page().scripts().insert(script)
+
     def on_renderer_terminated(self, status, exit_code):
         if not self._shutting_down and status != QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
+            self._renderer_retry_at = time.monotonic() + RENDERER_RETRY_SECONDS
             record_event("renderer_terminated", code=exit_code & 0xFFFFFFFF)
 
     def load_banner(self, version):
+        self._renderer_retry_at = None
         self._loading_banner = version
         path = f"{BANNER_UPDATE_PREFIX}{version}/index.html" if version else "/"
         self._banner_url = QUrl(self._local_origin + path + "?embedded=1")
@@ -444,12 +522,14 @@ class SessionOverlay(QWebEngineView):
         if version != self._loading_banner:
             self._pending_banner = version
 
-    def apply_pending_banner(self):
-        if self._pending_banner is None or self.page().isLoading():
-            return False
-        version, self._pending_banner = self._pending_banner, None
-        self.load_banner(version)
-        return True
+    def refresh_banner(self):
+        if self.page().isLoading():
+            return
+        if self._pending_banner is not None:
+            version, self._pending_banner = self._pending_banner, None
+            self.load_banner(version)
+        elif self._renderer_retry_at is not None and time.monotonic() >= self._renderer_retry_at:
+            self.load_banner(self._loading_banner)
 
     @Slot()
     def sync_guest_link(self):
@@ -475,6 +555,7 @@ class SessionOverlay(QWebEngineView):
                 self._pending_banner = version
             return
         if status == load_status.LoadSucceededStatus:
+            self._renderer_retry_at = None
             if version and version != self._active_banner:
                 try:
                     write_version(BANNER_CACHE, "active", version)
@@ -506,45 +587,21 @@ class SessionOverlay(QWebEngineView):
             record_event("banner_load_error", reason="page_load", version="bundled")
             self._banner_report.update(version=None, status="load_error")
 
-    def watch_session(self, handle):
-        try:
-            win32ts.WTSRegisterSessionNotification(handle, win32ts.NOTIFY_FOR_THIS_SESSION)
-        except (pywintypes.error, SystemError):
-            logging.warning("Could not subscribe to Windows session notifications", exc_info=True)
-        else:
-            self._session_handle = handle
-
-    def unwatch_session(self):
-        if self._session_handle is not None:
-            handle = self._session_handle
-            self._session_handle = None
-            try:
-                win32ts.WTSUnRegisterSessionNotification(handle)
-            except (pywintypes.error, SystemError):
-                logging.warning("Could not unsubscribe from Windows session notifications", exc_info=True)
-
-    def nativeEvent(self, event_type, message):
-        if event_type == b"windows_generic_MSG":
-            event = MSG.from_address(int(message))
-            is_lock_change = event.wParam in (WTS_SESSION_LOCK, WTS_SESSION_UNLOCK)
-            if event.message == WM_WTSSESSION_CHANGE and is_lock_change:
-                self.session_lock_changed.emit(event.wParam == WTS_SESSION_LOCK)
-                return True, 0
-        return super().nativeEvent(event_type, message)
-
     def closeEvent(self, event):
         self.begin_shutdown()
         super().closeEvent(event)
 
     def begin_shutdown(self):
         self._shutting_down = True
-        self.unwatch_session()
 
 
 def create_overlay(local_origin, current, banner_report):
     window = SessionOverlay(current, local_origin, banner_report)
     window.setWindowTitle(BANNER_WINDOW_TITLE)
-    window.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
+    window.setWindowFlags(
+        Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        | Qt.WindowType.WindowStaysOnBottomHint | Qt.WindowType.WindowDoesNotAcceptFocus
+    )
     window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
     window.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
@@ -563,8 +620,6 @@ def create_overlay(local_origin, current, banner_report):
         screen_width - left - right_margin,
         bottom - top,
     )
-    cached = read_version(BANNER_CACHE)
-    window.load_banner(cached if cached != read_version(BANNER_CACHE, "rejected") else None)
     return window
 
 
@@ -584,122 +639,135 @@ def set_overlay_motion(page, enabled):
     page.runJavaScript(f'document.documentElement.toggleAttribute("data-motion-paused", {paused})')
 
 
-def watch_overlay_visibility(window, handle, diagnostics):
+def watch_overlay_visibility(window, diagnostics, poll_ready):
     page = window.page()
     lifecycle = QWebEnginePage.LifecycleState
     fullscreen_since = None
     animation_paused = False
-    session_locked = False
+    resume_at = 0
+    first_desktop_at = None
+    langame_lock_seen = False
+    started = False
+    page_ready = False
 
-    fullscreen_timer = QTimer(window)
-    fullscreen_timer.setInterval(FULLSCREEN_CHECK_INTERVAL_MS)
-    unlock_timer = QTimer(window)
-    unlock_timer.setSingleShot(True)
-    unlock_timer.setInterval(UNLOCK_REPLAY_DELAY_MS)
+    timer = QTimer(window)
+    timer.setInterval(FULLSCREEN_CHECK_INTERVAL_MS)
 
     def restore_overlay():
-        if page.lifecycleState() == lifecycle.Discarded:
+        nonlocal started
+        was_discarded = page.lifecycleState() == lifecycle.Discarded
+        if window.isMinimized():
+            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+        window.show()
+        lower_overlay(int(window.winId()))
+        if not started:
+            started = True
+            cached = read_version(BANNER_CACHE)
+            window.load_banner(cached if cached != read_version(BANNER_CACHE, "rejected") else None)
+        elif was_discarded:
             # Qt заново загружает страницу при выходе из Discarded.
             page.setLifecycleState(lifecycle.Active)
-        else:
+        elif not page.isLoading():
             window.reload()
-        window.show()
-        lower_overlay(handle)
-        diagnostics.update(overlay="visible")
         record_event("overlay_restored")
 
-    def check_fullscreen(apply_update=True):
-        nonlocal fullscreen_since, animation_paused
-        if session_locked:
-            return True
-        try:
-            fullscreen = foreground_is_fullscreen(handle)
-        except win32gui.error:
-            # Сохраняем текущее состояние, если окно закрылось во время проверки.
-            return fullscreen_since is not None
+    def hide_overlay():
+        if window.isVisible():
+            window.hide()
+            page.setVisible(False)
+            record_event("overlay_hidden")
+        if started and page.lifecycleState() != lifecycle.Discarded and not page.isLoading():
+            page.setLifecycleState(lifecycle.Discarded)
 
-        if not fullscreen:
+    def check_visibility():
+        nonlocal fullscreen_since, animation_paused, resume_at, first_desktop_at, langame_lock_seen
+        if window._shutting_down:
+            return
+        now = time.monotonic()
+        try:
+            state = foreground_state(int(window.winId())) if input_desktop_is_available() else "locked"
+        except pywintypes.error:
+            # Окно могло закрыться между чтением его свойств.
+            first_desktop_at = None
+            return
+
+        if state != "desktop":
+            first_desktop_at = None
+        if state == "waiting":
+            return
+        if state in ("locked", "langame_locked"):
+            langame_lock_seen = langame_lock_seen or state == "langame_locked"
+            poll_ready.clear()
+            resume_at = now + UNLOCK_REPLAY_DELAY_MS / 1000
+            fullscreen_since = None
+            animation_paused = False
+            hide_overlay()
+            diagnostics.update(overlay="locked")
+            return
+
+        if state == "desktop":
+            if not started and not langame_lock_seen:
+                # После загрузки Windows рабочий стол может появиться раньше экрана LANGAME.
+                if first_desktop_at is None:
+                    first_desktop_at = now
+                if now - first_desktop_at < STARTUP_DESKTOP_SETTLE_SECONDS:
+                    return
+            if now < resume_at:
+                return
             was_paused = animation_paused
             fullscreen_since = None
             animation_paused = False
-            if window.isHidden() and not unlock_timer.isActive():
+            if window.isHidden() or window.isMinimized():
                 restore_overlay()
-            elif window.isVisible():
-                diagnostics.update(overlay="visible")
+            else:
                 if was_paused:
                     set_overlay_motion(page, True)
-                if apply_update and not unlock_timer.isActive():
-                    window.apply_pending_banner()
-            return False
+                window.refresh_banner()
+            diagnostics.update(overlay="visible")
+            if page_ready and page.lifecycleState() == lifecycle.Active:
+                poll_ready.set()
+            return
 
-        now = time.monotonic()
         if fullscreen_since is None:
             fullscreen_since = now
         elapsed = now - fullscreen_since
-        if elapsed >= OVERLAY_SETTLE_DELAY_SECONDS and not animation_paused:
+        if elapsed >= OVERLAY_SETTLE_DELAY_SECONDS and not animation_paused and window.isVisible():
             animation_paused = True
             pause_overlay_animation(page)
             diagnostics.update(overlay="paused")
         if elapsed >= OVERLAY_DISCARD_DELAY_SECONDS:
-            if window.isVisible():
-                window.hide()
-                page.setVisible(False)
-                diagnostics.update(overlay="hidden")
-                record_event("overlay_hidden")
-            if page.lifecycleState() != lifecycle.Discarded and not page.isLoading():
-                page.setLifecycleState(lifecycle.Discarded)
-        return True
+            hide_overlay()
+            diagnostics.update(overlay="hidden")
 
-    def replay_on_unlock():
-        was_hidden = window.isHidden()
-        if not check_fullscreen(apply_update=False) and not was_hidden:
-            if not window.apply_pending_banner() and not page.isLoading():
-                window.reload()
+    def on_load_started():
+        nonlocal page_ready
+        page_ready = False
 
     def on_load_finished(loaded):
-        if session_locked or unlock_timer.isActive():
-            return
-        if check_fullscreen(apply_update=False) and animation_paused and loaded and window.isVisible():
+        nonlocal page_ready
+        page_ready = loaded
+        check_visibility()
+        if loaded and animation_paused and window.isVisible():
             pause_overlay_animation(page)
 
-    def on_session_lock_changed(is_locked):
-        nonlocal fullscreen_since, session_locked
-        session_locked = is_locked
-        if session_locked:
-            diagnostics.update(overlay="locked")
-            fullscreen_timer.stop()
-            unlock_timer.stop()
-        else:
-            fullscreen_since = None
-            diagnostics.update(overlay="hidden" if window.isHidden() else "visible")
-            unlock_timer.start()
-            fullscreen_timer.start()
-
-    fullscreen_timer.timeout.connect(check_fullscreen)
-    unlock_timer.timeout.connect(replay_on_unlock)
+    timer.timeout.connect(check_visibility)
+    window.loadStarted.connect(on_load_started)
     window.loadFinished.connect(on_load_finished)
-    window.session_lock_changed.connect(on_session_lock_changed)
-    window.watch_session(handle)
-    fullscreen_timer.start()
+    check_visibility()
+    timer.start()
 
 
 def run():
-    # Скрытое окно Tk нужно для диалогов настройки.
-    setup = tk.Tk()
-    setup.withdraw()
-    try:
-        config = load_config(setup)
-    except Exception as issue:
-        messagebox.showerror("Настройка SPACE ARENA", str(issue), parent=setup)
+    config = load_config()
+    if config is None:
         return EXIT_SETUP_REQUIRED
-    finally:
-        setup.destroy()
 
     if not (BANNER_DIRECTORY / "index.html").exists():
-        messagebox.showerror("SPACE ARENA", "Не найдены файлы баннера. Переустановите агент.")
+        logging.error("Bundled Space Arena banner is missing")
         return EXIT_SETUP_REQUIRED
 
     stop = threading.Event()
+    poll_ready = threading.Event()
     rollouts = RolloutInbox()
     banner_report = BannerReport()
     diagnostics = Diagnostics(qVersion())
@@ -712,37 +780,29 @@ def run():
     # Порт 0 позволяет Windows выбрать свободный порт при каждом запуске.
     server = ThreadingHTTPServer((BANNER_BIND_HOST, 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    window = None
-
-    def notify_guest_link():
-        if window is not None and not stop.is_set():
-            window.guest_link_changed.emit()
 
     def stop_workers():
         stop.set()
+        poll_ready.set()
         rollouts.wake()
 
     try:
-        threading.Thread(
-            target=update_guest_link,
-            args=(config, current, stop, notify_guest_link, banner_report, diagnostics, rollouts),
-            daemon=True,
-        ).start()
         app = QApplication([])
         app.setApplicationName(BANNER_WINDOW_TITLE)
         app.setApplicationDisplayName(BANNER_WINDOW_TITLE)
         geometry = app.primaryScreen().geometry()
-        diagnostics.update(screen_width=geometry.width(), screen_height=geometry.height(), overlay="visible")
+        diagnostics.update(screen_width=geometry.width(), screen_height=geometry.height())
         window = create_overlay(f"http://{BANNER_BIND_HOST}:{server.server_port}", current, banner_report)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         window.destroyed.connect(stop_workers)
         window.destroyed.connect(app.quit)
-        window.show()
-        handle = int(window.winId())
-        lower_overlay(handle)
-
         app.aboutToQuit.connect(window.begin_shutdown)
-        watch_overlay_visibility(window, handle, diagnostics)
+        watch_overlay_visibility(window, diagnostics, poll_ready)
+        threading.Thread(
+            target=update_guest_link,
+            args=(config, current, stop, poll_ready, window.guest_link_changed.emit, banner_report, diagnostics, rollouts),
+            daemon=True,
+        ).start()
         threading.Thread(
             target=watch_updates,
             args=(BANNER_CACHE, stop, window.banner_update_ready.emit, banner_report, diagnostics, rollouts),
