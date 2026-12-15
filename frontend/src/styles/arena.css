@@ -1721,7 +1721,7 @@ h1.gr {
 .district-map, .map-surface { position: absolute; inset: 0; }
 .district-map { isolation: isolate; }
 .map-surface { z-index: 0; background: #242126 var(--local-plan) center/cover no-repeat; }
-.map-surface.leaflet-container { background: #201e24; }
+.map-widget { display: block; width: 100%; height: 100%; border: 0; }
 .district-map::after {
   content: '';
   position: absolute;
@@ -1729,7 +1729,6 @@ h1.gr {
   pointer-events: none;
   background: linear-gradient(90deg, #0d0a1299, transparent 62%), linear-gradient(0deg,#100c183d,transparent 28%);
 }
-.district-tiles { filter: grayscale(1) invert(1) contrast(.92) brightness(.81); }
 .location-layout {
   position: relative;
   display: flex;
@@ -1824,16 +1823,6 @@ h1.gr {
 }
 .map-buttons button:hover {
   background: #39294a;
-}
-.map-credit {
-  position: absolute;
-  z-index: 2;
-  bottom: 4px;
-  right: 8px;
-  padding: 2px 5px;
-  background: #100e14db;
-  color: #e2dce8;
-  font: 11px Manrope,sans-serif;
 }
 @media (max-width: 700px) {
   .club-location {
