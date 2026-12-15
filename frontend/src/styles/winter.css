@@ -35,9 +35,9 @@
   margin-top: 10px;
 }
 
-.winter-brand.sym {
+.sym .winter-brand {
   --hat-top: 0.3%;
-  --hat-width: 96%;
+  --hat-width: 34%;
 }
 
 .menu-winter-brand {

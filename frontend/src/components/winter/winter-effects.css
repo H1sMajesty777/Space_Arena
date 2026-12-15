@@ -3,7 +3,7 @@
   z-index: 6;
   top: var(--hat-top, 0%);
   left: 50%;
-  width: var(--hat-width, 24%);
+  width: var(--hat-width, 20%);
   aspect-ratio: 3 / 2;
   /* Вершина A входит под левую часть наклонной опушки, как в референсе. */
   transform: translate(-29.3%, -53.4%);
