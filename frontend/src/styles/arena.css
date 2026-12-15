@@ -1836,11 +1836,25 @@ h1.gr {
   font: 11px Manrope,sans-serif;
 }
 @media (max-width: 700px) {
-  .club-location { display: grid; margin-top: 25px; padding-top: 20px; }
+  .club-location {
+    display: grid;
+    margin-top: 25px;
+    padding-top: 20px;
+    background: transparent;
+  }
   .location-layout { display: contents; }
   .location-layout h2 { grid-row: 1; padding: 0 18px 18px; }
   .district-map { position: relative; grid-row: 2; height: clamp(300px,44svh,390px); }
-  .location-info { grid-row: 3; width: auto; margin: -1px 0 0; border-radius: 0; border-width: 1px 0 0; padding: 20px; }
+  .location-info {
+    grid-row: 3;
+    width: auto;
+    margin: -1px 0 0;
+    border-radius: 0;
+    border-width: 1px 0 0;
+    padding: 20px;
+    background: transparent;
+    box-shadow: none;
+  }
 }
 
 .animated-price {

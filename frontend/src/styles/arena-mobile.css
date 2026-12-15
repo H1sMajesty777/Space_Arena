@@ -92,6 +92,10 @@
     overflow-x: clip;
   }
 
+  .landing-page :is(.footer, .ft-bottom) {
+    background: transparent;
+  }
+
   .landing-page .w {
     padding-inline: max(var(--mobile-gutter), env(safe-area-inset-left, 0px))
       max(var(--mobile-gutter), env(safe-area-inset-right, 0px));
